@@ -214,6 +214,27 @@ internal static class UiKit
         return dictionary;
     }
 
+    /// <summary>
+    /// Makes a whole detail row its own click target, with the same hover band everywhere.
+    /// The band hugs the row (horizontal inset only), so a row never grows taller than a plain one.
+    /// </summary>
+    public static Border Tappable(UIElement row, Action click, double topGap = 0)
+    {
+        var host = new Border
+        {
+            Child = row,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 0, 4, 0),
+            Margin = new Thickness(-4, topGap, -4, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+        };
+        host.MouseEnter += (_, _) => host.Background = Theme.Raised;
+        host.MouseLeave += (_, _) => host.Background = Brushes.Transparent;
+        host.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+        return host;
+    }
+
     public static Border Quiet(string label, Action click, double fontSize = 11)
     {        var text = Text(label, fontSize, Theme.Muted);
         var border = new Border { Child = text, Padding = new Thickness(2, 0, 2, 0), Cursor = Cursors.Hand };
@@ -1049,7 +1070,7 @@ internal sealed class MainWindow : Window
         var copy = UiKit.Quiet("コピー", () => Clipboard.SetText(machine.TargetUrl), 10.5);
         Grid.SetColumn(copy, 1);
         urlRow.Children.Add(copy);
-        stack.Children.Add(urlRow);
+        stack.Children.Add(UiKit.Tappable(urlRow, () => Clipboard.SetText(machine.TargetUrl)));
 
         var facts = new List<string>();
         if (status.Pid is not null) facts.Add($"PID {status.Pid}");
@@ -1066,7 +1087,7 @@ internal sealed class MainWindow : Window
         // DSH itself: installed version, the newer one when published, and one action for both.
         if (machine.Kind == MachineKind.Local)
         {
-            var dshRow = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+            var dshRow = new Grid();
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1094,19 +1115,22 @@ internal sealed class MainWindow : Window
             Grid.SetColumn(versionText, 1);
             dshRow.Children.Add(versionText);
 
+            Action dshAction;
             if (DshUpdateAvailable)
             {
                 var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(), 26, 11);
                 Grid.SetColumn(update, 2);
                 dshRow.Children.Add(update);
+                dshAction = () => _ = UpdateDshAsync();
             }
             else
             {
                 var check = UiKit.Quiet("更新を確認", () => _ = CheckDshVersionAsync(manual: true), 10.5);
                 Grid.SetColumn(check, 2);
                 dshRow.Children.Add(check);
+                dshAction = () => _ = CheckDshVersionAsync(manual: true);
             }
-            stack.Children.Add(dshRow);
+            stack.Children.Add(UiKit.Tappable(dshRow, dshAction, 7));
         }
 
         var pluginRow = new Grid();
@@ -1138,23 +1162,9 @@ internal sealed class MainWindow : Window
         openPlugins.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(openPlugins, 2);
         pluginRow.Children.Add(openPlugins);
+        stack.Children.Add(UiKit.Tappable(pluginRow, () => ShowPlugins(machine), 7));
 
-        // The whole row opens the page: a 28px button alone is a small target.
-        var pluginHost = new Border
-        {
-            Child = pluginRow,
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(4, 2, 4, 2),
-            Margin = new Thickness(-4, 5, -4, 0),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
-        };
-        pluginHost.MouseEnter += (_, _) => pluginHost.Background = Theme.Raised;
-        pluginHost.MouseLeave += (_, _) => pluginHost.Background = Brushes.Transparent;
-        pluginHost.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowPlugins(machine); };
-        stack.Children.Add(pluginHost);
-
-        var receiptGrid = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+        var receiptGrid = new Grid();
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1173,7 +1183,7 @@ internal sealed class MainWindow : Window
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(0, 6, 0, 0),
             Margin = new Thickness(0, 6, 0, 0),
-            Child = receiptGrid,
+            Child = UiKit.Tappable(receiptGrid, () => Clipboard.SetText(receipt.Text)),
         });
 
         var detail = UiKit.Surface(stack, 7, Theme.Card, Theme.Line, new Thickness(10, 8, 10, 8));
