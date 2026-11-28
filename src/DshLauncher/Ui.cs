@@ -150,9 +150,72 @@ internal static class UiKit
         return template;
     }
 
-    public static Border Quiet(string label, Action click, double fontSize = 11)
+    /// <summary>
+    /// Quiet scrollbar: a hairline thumb on the dark ramp, no arrow buttons. Installed once on the
+    /// application so every list, log and dialog scrolls the same way.
+    /// </summary>
+    public static ResourceDictionary ScrollBars()
     {
-        var text = Text(label, fontSize, Theme.Muted);
+        var dictionary = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse("""
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="ScrollBar">
+    <Setter Property="Width" Value="10" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="OverridesDefaultStyle" Value="True" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton x:Name="decrease" Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0" />
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Focusable="False">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border x:Name="thumb" CornerRadius="3" Margin="2" Background="{DynamicResource ScrollThumbBrush}" />
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="thumb" Property="Background" Value="{DynamicResource ScrollThumbHoverBrush}" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton x:Name="increase" Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0" />
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+              <Setter TargetName="PART_Track" Property="Track.IsDirectionReversed" Value="False" />
+              <Setter TargetName="decrease" Property="Command" Value="ScrollBar.PageLeftCommand" />
+              <Setter TargetName="increase" Property="Command" Value="ScrollBar.PageRightCommand" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto" />
+        <Setter Property="Height" Value="10" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+</ResourceDictionary>
+""");
+        dictionary["ScrollThumbBrush"] = new SolidColorBrush(Color.FromArgb(0x2e, 0xff, 0xff, 0xff));
+        dictionary["ScrollThumbHoverBrush"] = new SolidColorBrush(Color.FromArgb(0x52, 0xff, 0xff, 0xff));
+        return dictionary;
+    }
+
+    public static Border Quiet(string label, Action click, double fontSize = 11)
+    {        var text = Text(label, fontSize, Theme.Muted);
         var border = new Border { Child = text, Padding = new Thickness(2, 0, 2, 0), Cursor = Cursors.Hand };
         border.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         border.MouseEnter += (_, _) => text.Foreground = Theme.Text;
@@ -212,6 +275,7 @@ internal sealed class DshApplication : Application
     {
         _configPath = configPath;
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Resources.MergedDictionaries.Add(UiKit.ScrollBars());
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -1045,7 +1109,7 @@ internal sealed class MainWindow : Window
             stack.Children.Add(dshRow);
         }
 
-        var pluginRow = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+        var pluginRow = new Grid();
         pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1069,10 +1133,26 @@ internal sealed class MainWindow : Window
         Grid.SetColumn(pluginSummary, 1);
         pluginRow.Children.Add(pluginSummary);
 
-        var openPlugins = UiKit.Quiet("開く", () => ShowPlugins(machine), 10.5);
+        var openPlugins = UiKit.Button("開く", false, () => ShowPlugins(machine), 28, 10.5);
+        openPlugins.MinWidth = 64;
+        openPlugins.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(openPlugins, 2);
         pluginRow.Children.Add(openPlugins);
-        stack.Children.Add(pluginRow);
+
+        // The whole row opens the page: a 28px button alone is a small target.
+        var pluginHost = new Border
+        {
+            Child = pluginRow,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 2, 4, 2),
+            Margin = new Thickness(-4, 5, -4, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+        };
+        pluginHost.MouseEnter += (_, _) => pluginHost.Background = Theme.Raised;
+        pluginHost.MouseLeave += (_, _) => pluginHost.Background = Brushes.Transparent;
+        pluginHost.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowPlugins(machine); };
+        stack.Children.Add(pluginHost);
 
         var receiptGrid = new Grid { Margin = new Thickness(0, 7, 0, 0) };
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1122,9 +1202,9 @@ internal sealed class MainWindow : Window
         titles.Children.Add(_pluginSub);
         header.Children.Add(titles);
 
-        var check = UiKit.Quiet("更新を確認", () => _ = LoadPluginsAsync(_pluginMachine, refresh: true), 10.5);
+        var check = UiKit.Button("更新を確認", false, () => _ = LoadPluginsAsync(_pluginMachine, refresh: true), 28, 10.5);
         check.VerticalAlignment = VerticalAlignment.Bottom;
-        check.Margin = new Thickness(8, 0, -2, 1);
+        check.Margin = new Thickness(8, 0, 0, 1);
         Grid.SetColumn(check, 1);
         header.Children.Add(check);
 
@@ -1354,8 +1434,8 @@ internal sealed class MainWindow : Window
                 11.5));
         }
 
-        var restart = UiKit.Quiet("再起動", () => { if (_pluginMachine is not null) Act(_pluginMachine, "restart", true); }, 10.5);
-        restart.Margin = new Thickness(10, 0, 0, 0);
+        var restart = UiKit.Button("再起動", false, () => { if (_pluginMachine is not null) Act(_pluginMachine, "restart", true); }, 28, 10.5);
+        restart.Margin = new Thickness(8, 0, 0, 0);
         restart.VerticalAlignment = VerticalAlignment.Center;
         stack.Children.Add(restart);
 
