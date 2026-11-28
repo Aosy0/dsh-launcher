@@ -68,6 +68,10 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   `link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
   （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
   適用後は DSH の再起動で反映する。**ローカル専用ではない**（リモートは SSH 越しに同じプローブ）。
+- **低い整合性ラベルに注意**: リポジトリが低い整合性（`icacls .` の `Mandatory Label\Low`）の場所にあると、
+  dshl から起動した子プロセスも低い整合性になり、`%APPDATA%` / `%TEMP%` に書けず
+  pnpm が `pnpm-store-operation-locks\all-stores.lock` の EACCES（`os error 5`）で失敗する。
+  その場所でだけ `icacls <repo> /setintegritylevel "(OI)(CI)medium" /T` で戻す（他のアプリのポリシーは変えない）。
 
 ## macOS 版（mac/）
 
