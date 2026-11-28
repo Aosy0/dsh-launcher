@@ -73,6 +73,7 @@ internal static class Cli
         public bool Copy;
         public bool Check;
         public bool Tunnel;
+        public bool Update;
         public string? Config;
         public int Lines = 50;
         public List<string> Positionals = new();
@@ -103,6 +104,7 @@ internal static class Cli
                 case "--copy": options.Copy = true; break;
                 case "--check": options.Check = true; break;
                 case "--tunnel": options.Tunnel = true; break;
+                case "--update": options.Update = true; break;
                 case "--config" when i + 1 < args.Length: options.Config = args[++i]; break;
                 case "-n" when i + 1 < args.Length && int.TryParse(args[i + 1], out var lines):
                     options.Lines = lines; i++; break;
@@ -142,6 +144,7 @@ internal static class Cli
                 "auth-url" or "token" => AuthUrl(config, options, target),
                 "update" => Update(options),
                 "dsh-update" or "dshupdate" => DshUpdate(config, options),
+                "plugins" or "plugin" => PluginsVerb(config, options, target),
                 "gui" => 0,
                 _ => Unknown(command),
             };
@@ -751,6 +754,82 @@ internal static class Cli
         return result.Ok ? 0 : 1;
     }
 
+    /// <summary>
+    /// List a machine's plugins with the newer versions on the registry; <c>--update</c>
+    /// installs them through <c>dsh plugin add</c> (the compatibility gate stays in charge).
+    /// </summary>
+    private static int PluginsVerb(LauncherConfig config, Options options, string? target)
+    {
+        var machine = Resolve(config, target);
+        Action<string> progress = line =>
+        {
+            if (!options.Json) Console.Error.WriteLine("dshl: " + line);
+        };
+        var report = Plugins.CheckAsync(machine, progress).GetAwaiter().GetResult();
+        if (report.Error is not null)
+        {
+            Fail(report.Error);
+            return 1;
+        }
+
+        var outdated = report.Packages.Where(package => package.Outdated).ToList();
+        if (!options.Update)
+        {
+            if (options.Json)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    machine = machine.Name,
+                    displayName = machine.DisplayName,
+                    profile = report.Profile,
+                    directory = report.Directory,
+                    outdated = outdated.Count,
+                    plugins = report.Packages,
+                }, Json.Options));
+            }
+            else
+            {
+                Console.WriteLine($"{machine.DisplayName} · プロファイル {report.Profile} · {report.Packages.Count} 件");
+                foreach (var entry in report.Packages)
+                {
+                    Console.WriteLine($"  {entry.Name,-34} {entry.VersionText}");
+                }
+                Console.WriteLine(outdated.Count > 0
+                    ? $"更新 {outdated.Count} 件（--update で適用）"
+                    : "すべて最新です");
+            }
+            return 0;
+        }
+
+        if (outdated.Count == 0)
+        {
+            Console.WriteLine("すべて最新です");
+            return 2;
+        }
+
+        if (!options.Yes)
+        {
+            Console.Error.WriteLine("dshl: 更新対象:");
+            foreach (var entry in outdated)
+            {
+                Console.Error.WriteLine($"  {entry.Name} {entry.InstalledText} → {entry.Latest}");
+            }
+            Console.Error.WriteLine("続行するには --yes を付けてください。");
+            return 1;
+        }
+
+        var result = Plugins.UpdateAsync(machine, outdated, line => progress("  " + line)).GetAwaiter().GetResult();
+        if (options.Json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { ok = result.Ok, message = result.Message, updated = outdated.Count }, Json.Options));
+        }
+        else
+        {
+            Console.WriteLine(result.Ok ? result.Message : $"failed: {result.Message}");
+        }
+        return result.Ok ? 0 : 1;
+    }
+
     private static int Unknown(string command)
     {
         Fail($"unknown command: {command}");
@@ -761,7 +840,7 @@ internal static class Cli
     /// <summary>Commands whose config write is only a cache update (detected platform, filter state).</summary>
     private static bool IsReadOnlyCommand(string command) => command is
         "status" or "machines" or "list" or "url" or "logs" or "open" or "pwa" or "auth-url" or "token" or
-        "update" or "dsh-update" or "dshupdate" or "gui";
+        "update" or "dsh-update" or "dshupdate" or "plugins" or "plugin" or "gui";
 
     private static Machine Resolve(LauncherConfig config, string? target)
     {
@@ -811,6 +890,9 @@ usage:
   dshl dsh-update [--check] [--dry-run] [--json]
                                 check npm for a newer @deepseek-ai/dsh and update the
                                 local DSH (stop → npm install -g → start)
+  dshl plugins [machine] [--update [--yes]] [--json]
+                                list the profile's plugins with the newer versions on npm,
+                                or update them through `dsh plugin add` (restart to apply)
   --config <path>               use a different hosts.json
 
 exit codes: 0 ok / 1 error / 2 no change / 3 unreachable / 4 needs setup (helper / PWA)

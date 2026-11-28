@@ -61,6 +61,14 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   **ローカル専用**（リモートは `setup --install`）。macOS 版は未対応。Debug ビルドだけ
   `DSHL_DSH_TAGS` / `DSHL_DSH_NPM` の試験用シームを持つ（`DSHL_DSH_LATEST` は単一タグ用）。
 
+- **プラグインの更新**: `Plugins.cs`。`~/.dsh/profiles/<profile>/package.json` の依存と
+  `node_modules/<name>/package.json` の版を node 1 本のプローブで読み（SSH は stdin 渡し）、
+  registry の dist-tags と比べて「現行 → 最新」を出す。反映は
+  `dsh plugin --profile <p> add <name>@<latest>` 経由（DSH の互換ゲートを通すため `pnpm update --latest` は使わない）、
+  `link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
+  （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
+  適用後は DSH の再起動で反映する。**ローカル専用ではない**（リモートは SSH 越しに同じプローブ）。
+
 ## macOS 版（mac/）
 
 - 実装は **SwiftUI + AppKit のメニューバーアプリ + CLI（同一バイナリ）**。Windows 版とコードは共有しない。
