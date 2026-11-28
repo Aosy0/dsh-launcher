@@ -174,7 +174,23 @@ internal static class Plugins
 
         return failures.Count == 0
             ? (true, $"{picks.Count} 件を更新しました。反映には DSH の再起動が必要です。")
-            : (false, string.Join("\n", failures));
+            : (false, string.Join("\n", failures) + Hint(string.Join("\n", failures)));
+    }
+
+    /// <summary>
+    /// pnpm はストア全体の操作ロックを取るので、別の pnpm が走っていると失敗する。
+    /// 生の <c>EBUSY</c> / <c>os error 5</c> だけでは何をすればいいのか分からないため言い換える。
+    /// </summary>
+    private static string Hint(string output)
+    {
+        var locked = output.Contains("all-stores.lock", StringComparison.Ordinal)
+            || output.Contains("os error 5", StringComparison.Ordinal)
+            || output.Contains("EBUSY", StringComparison.Ordinal)
+            || output.Contains("EPERM", StringComparison.Ordinal)
+            || output.Contains("resource busy", StringComparison.Ordinal);
+        return locked
+            ? "\n\npnpm のストア操作ロックで止まりました。数秒おいてもう一度試し、それでも駄目なら DSH を停止してから更新してください。"
+            : string.Empty;
     }
 
     /// <summary>registry の <c>latest</c> タグ。取得できなければ null（キャッシュは 10 分）。</summary>
@@ -310,6 +326,10 @@ internal static class Plugins
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                // pnpm and node write UTF-8; without this the Japanese messages of a
+                // failed install come back as mojibake.
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
             };
             info.ArgumentList.Add("-e");
             info.ArgumentList.Add(script);
@@ -381,6 +401,8 @@ internal static class Plugins
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
             };
             foreach (var argument in arguments)
             {
