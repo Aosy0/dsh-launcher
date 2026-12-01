@@ -150,9 +150,93 @@ internal static class UiKit
         return template;
     }
 
-    public static Border Quiet(string label, Action click, double fontSize = 11)
+    /// <summary>
+    /// Quiet scrollbar: a hairline thumb on the dark ramp, no arrow buttons. Installed once on the
+    /// application so every list, log and dialog scrolls the same way.
+    /// </summary>
+    public static ResourceDictionary ScrollBars()
     {
-        var text = Text(label, fontSize, Theme.Muted);
+        var dictionary = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse("""
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="ScrollBar">
+    <Setter Property="Width" Value="10" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="OverridesDefaultStyle" Value="True" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton x:Name="decrease" Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0" />
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Focusable="False">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border x:Name="thumb" CornerRadius="3" Margin="2" Background="{DynamicResource ScrollThumbBrush}" />
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="thumb" Property="Background" Value="{DynamicResource ScrollThumbHoverBrush}" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton x:Name="increase" Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0" />
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+              <Setter TargetName="PART_Track" Property="Track.IsDirectionReversed" Value="False" />
+              <Setter TargetName="decrease" Property="Command" Value="ScrollBar.PageLeftCommand" />
+              <Setter TargetName="increase" Property="Command" Value="ScrollBar.PageRightCommand" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto" />
+        <Setter Property="Height" Value="10" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+</ResourceDictionary>
+""");
+        dictionary["ScrollThumbBrush"] = new SolidColorBrush(Color.FromArgb(0x2e, 0xff, 0xff, 0xff));
+        dictionary["ScrollThumbHoverBrush"] = new SolidColorBrush(Color.FromArgb(0x52, 0xff, 0xff, 0xff));
+        return dictionary;
+    }
+
+    /// <summary>
+    /// Makes a whole detail row its own click target, with the same hover band everywhere.
+    /// The band hugs the row (horizontal inset only), so a row never grows taller than a plain one.
+    /// </summary>
+    public static Border Tappable(UIElement row, Action click, double topGap = 0)
+    {
+        var host = new Border
+        {
+            Child = row,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 0, 4, 0),
+            Margin = new Thickness(-4, topGap, -4, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+        };
+        host.MouseEnter += (_, _) => host.Background = Theme.Raised;
+        host.MouseLeave += (_, _) => host.Background = Brushes.Transparent;
+        host.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+        return host;
+    }
+
+    public static Border Quiet(string label, Action click, double fontSize = 11)
+    {        var text = Text(label, fontSize, Theme.Muted);
         var border = new Border { Child = text, Padding = new Thickness(2, 0, 2, 0), Cursor = Cursors.Hand };
         border.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         border.MouseEnter += (_, _) => text.Foreground = Theme.Text;
@@ -212,6 +296,7 @@ internal sealed class DshApplication : Application
     {
         _configPath = configPath;
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Resources.MergedDictionaries.Add(UiKit.ScrollBars());
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -263,6 +348,24 @@ internal sealed class MainWindow : Window
     private readonly TextBlock _dshUpdateText = UiKit.Text("", 10.5, Theme.Attention, family: Theme.Mono);
     private readonly Border _dshUpdateHost;
 
+    // Plugin page: one page per machine, so a long plugin list does not push the
+    // machine list around (the detail card used to expand inline).
+    private readonly Grid _listPage = new();
+    private readonly Grid _pluginsPage = new() { Visibility = Visibility.Collapsed };
+    private readonly StackPanel _pluginRows = new();
+    private readonly TextBlock _pluginTitle = UiKit.Text("", 13, Theme.Text);
+    private readonly TextBlock _pluginSub = UiKit.Text("", 10.5, Theme.Muted, family: Theme.Mono);
+    private readonly TextBlock _pluginNote = UiKit.Text("", 10.5, Theme.Muted);
+    private readonly Canvas _pluginProgress = UiKit.LoadingBar(48);
+    private readonly Border _pluginActions = new();
+    private readonly Dictionary<string, PluginReport> _pluginCache = new();
+    private PluginReport? _pluginReport;
+    private Machine? _pluginMachine;
+    private string _pluginStatus = "";
+    private string _pluginBusyLabel = "確認中…";
+    private DateTime _pluginStarted = DateTime.UtcNow;
+    private bool _pluginLoading;
+
     public event Action? Refreshed;
     public event Action<UpdateInfo>? UpdateFound;
 
@@ -313,14 +416,13 @@ internal sealed class MainWindow : Window
         _dshUpdateHost.MouseEnter += (_, _) => _dshUpdateText.Foreground = Theme.Text;
         _dshUpdateHost.MouseLeave += (_, _) => _dshUpdateText.Foreground = Theme.Attention;
 
-        var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
         _filterRow = BuildFilterRow();
-        root.Children.Add(_filterRow);
+        _listPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _listPage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _listPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _listPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        _listPage.Children.Add(_filterRow);
         Grid.SetRow(_filterRow, 0);
 
         var scroll = new ScrollViewer
@@ -330,24 +432,35 @@ internal sealed class MainWindow : Window
             Padding = new Thickness(10, 6, 6, 0),
             Content = _list,
         };
-        root.Children.Add(scroll);
+        _listPage.Children.Add(scroll);
         Grid.SetRow(scroll, 1);
 
         var bottom = BuildBottomBar();
-        root.Children.Add(bottom);
+        _listPage.Children.Add(bottom);
         Grid.SetRow(bottom, 2);
 
         var statusBar = BuildStatusBar();
-        root.Children.Add(statusBar);
+        _listPage.Children.Add(statusBar);
         Grid.SetRow(statusBar, 3);
 
-        Content = root;
+        BuildPluginsPage();
+
+        var pages = new Grid();
+        pages.Children.Add(_listPage);
+        pages.Children.Add(_pluginsPage);
+        Content = pages;
         SourceInitialized += (_, _) => DarkTitleBar(this);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _timer.Tick += async (_, _) =>
         {
             if (_updating) return;
+            if (_pluginLoading)
+            {
+                // Same reason as the list: only the elapsed text, never a rebuild,
+                // so the indeterminate bar keeps running.
+                RenderPluginStatus();
+            }
             if (_busy.Count > 0)
             {
                 // Update only the elapsed text: rebuilding the list would restart
@@ -376,6 +489,10 @@ internal sealed class MainWindow : Window
 
         // DSH itself: show the installed version and badge a newer one as soon as the window is up.
         _ = CheckDshVersionAsync(manual: false);
+
+        // Plugin versions feed the badge in the machine detail, so check the local
+        // machine quietly instead of waiting for someone to open the page.
+        _ = LoadPluginsAsync(_config.LocalMachine, refresh: true);
     }
 
     // ---------------------------------------------------------------- updates
@@ -953,7 +1070,7 @@ internal sealed class MainWindow : Window
         var copy = UiKit.Quiet("コピー", () => Clipboard.SetText(machine.TargetUrl), 10.5);
         Grid.SetColumn(copy, 1);
         urlRow.Children.Add(copy);
-        stack.Children.Add(urlRow);
+        stack.Children.Add(UiKit.Tappable(urlRow, () => Clipboard.SetText(machine.TargetUrl)));
 
         var facts = new List<string>();
         if (status.Pid is not null) facts.Add($"PID {status.Pid}");
@@ -970,7 +1087,7 @@ internal sealed class MainWindow : Window
         // DSH itself: installed version, the newer one when published, and one action for both.
         if (machine.Kind == MachineKind.Local)
         {
-            var dshRow = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+            var dshRow = new Grid();
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -998,22 +1115,56 @@ internal sealed class MainWindow : Window
             Grid.SetColumn(versionText, 1);
             dshRow.Children.Add(versionText);
 
+            Action dshAction;
             if (DshUpdateAvailable)
             {
                 var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(), 26, 11);
                 Grid.SetColumn(update, 2);
                 dshRow.Children.Add(update);
+                dshAction = () => _ = UpdateDshAsync();
             }
             else
             {
                 var check = UiKit.Quiet("更新を確認", () => _ = CheckDshVersionAsync(manual: true), 10.5);
                 Grid.SetColumn(check, 2);
                 dshRow.Children.Add(check);
+                dshAction = () => _ = CheckDshVersionAsync(manual: true);
             }
-            stack.Children.Add(dshRow);
+            stack.Children.Add(UiKit.Tappable(dshRow, dshAction, 7));
         }
 
-        var receiptGrid = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+        var pluginRow = new Grid();
+        pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var pluginLabel = UiKit.Text("プラグイン", 10.5, Theme.Muted);
+        pluginLabel.Margin = new Thickness(0, 0, 8, 0);
+        pluginRow.Children.Add(pluginLabel);
+
+        TextBlock pluginSummary;
+        if (_pluginCache.TryGetValue(machine.Id, out var plugins))
+        {
+            pluginSummary = plugins.Error is not null
+                ? UiKit.Text("確認できません", 10.5, Theme.Muted)
+                : plugins.OutdatedCount > 0
+                    ? UiKit.Text($"{plugins.Packages.Count} 件 · 更新 {plugins.OutdatedCount} 件", 10.5, Theme.Attention, FontWeights.Medium, Theme.Mono)
+                    : UiKit.Text($"{plugins.Packages.Count} 件 · 最新", 10.5, Theme.Secondary, family: Theme.Mono);
+        }
+        else
+        {
+            pluginSummary = UiKit.Text("更新を確認", 10.5, Theme.Muted);
+        }
+        Grid.SetColumn(pluginSummary, 1);
+        pluginRow.Children.Add(pluginSummary);
+
+        var openPlugins = UiKit.Button("開く", false, () => ShowPlugins(machine), 28, 10.5);
+        openPlugins.MinWidth = 64;
+        openPlugins.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(openPlugins, 2);
+        pluginRow.Children.Add(openPlugins);
+        stack.Children.Add(UiKit.Tappable(pluginRow, () => ShowPlugins(machine), 7));
+
+        var receiptGrid = new Grid();
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         receiptGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1032,12 +1183,320 @@ internal sealed class MainWindow : Window
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(0, 6, 0, 0),
             Margin = new Thickness(0, 6, 0, 0),
-            Child = receiptGrid,
+            Child = UiKit.Tappable(receiptGrid, () => Clipboard.SetText(receipt.Text)),
         });
 
         var detail = UiKit.Surface(stack, 7, Theme.Card, Theme.Line, new Thickness(10, 8, 10, 8));
         detail.Margin = new Thickness(15, 3, 0, 4);
         return detail;
+    }
+
+    // ---------------------------------------------------------------- plugins
+
+    private void BuildPluginsPage()
+    {
+        _pluginsPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _pluginsPage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _pluginsPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titles = new StackPanel();
+        var back = UiKit.Quiet("← マシン一覧", ShowList, 11.5);
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        back.Margin = new Thickness(-2, 0, 0, 5);
+        titles.Children.Add(back);
+        titles.Children.Add(_pluginTitle);
+        titles.Children.Add(_pluginSub);
+        header.Children.Add(titles);
+
+        var check = UiKit.Button("更新を確認", false, () => _ = LoadPluginsAsync(_pluginMachine, refresh: true), 28, 10.5);
+        check.VerticalAlignment = VerticalAlignment.Bottom;
+        check.Margin = new Thickness(8, 0, 0, 1);
+        Grid.SetColumn(check, 1);
+        header.Children.Add(check);
+
+        var headerHost = new Border
+        {
+            BorderBrush = Theme.Line,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(12, 8, 12, 10),
+            Child = header,
+        };
+        _pluginsPage.Children.Add(headerHost);
+        Grid.SetRow(headerHost, 0);
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(10, 6, 10, 0),
+            Content = _pluginRows,
+        };
+        _pluginsPage.Children.Add(scroll);
+        Grid.SetRow(scroll, 1);
+
+        _pluginProgress.Visibility = Visibility.Collapsed;
+        _pluginNote.VerticalAlignment = VerticalAlignment.Center;
+        _pluginNote.Margin = new Thickness(8, 0, 0, 0);
+
+        var status = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        status.Children.Add(_pluginProgress);
+        status.Children.Add(_pluginNote);
+
+        var footer = new Grid();
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.Children.Add(status);
+        Grid.SetColumn(_pluginActions, 1);
+        footer.Children.Add(_pluginActions);
+
+        var footerHost = new Border
+        {
+            BorderBrush = Theme.Line,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(12, 8, 12, 10),
+            Child = footer,
+        };
+        _pluginsPage.Children.Add(footerHost);
+        Grid.SetRow(footerHost, 2);
+    }
+
+    private void ShowPlugins(Machine machine)
+    {
+        _pluginMachine = machine;
+        _listPage.Visibility = Visibility.Collapsed;
+        _pluginsPage.Visibility = Visibility.Visible;
+
+        if (_pluginCache.TryGetValue(machine.Id, out var cached))
+        {
+            _pluginReport = cached;
+            _pluginStatus = cached.Error ?? (cached.OutdatedCount > 0 ? "更新の反映には DSH の再起動が必要です" : "すべて最新です");
+            RebuildPlugins();
+            RenderPluginStatus();
+            return;
+        }
+
+        _ = LoadPluginsAsync(machine, refresh: false);
+    }
+
+    private void ShowList()
+    {
+        _pluginsPage.Visibility = Visibility.Collapsed;
+        _listPage.Visibility = Visibility.Visible;
+        RebuildList();
+    }
+
+    private async Task LoadPluginsAsync(Machine? machine, bool refresh)
+    {
+        if (machine is null || _pluginLoading) return;
+        _pluginMachine = machine;
+
+        if (!refresh && _pluginCache.TryGetValue(machine.Id, out var cached))
+        {
+            _pluginReport = cached;
+            RebuildPlugins();
+            return;
+        }
+
+        if (!refresh)
+        {
+            _pluginReport = null;
+            _pluginStatus = "";
+            RebuildPlugins();
+        }
+
+        _pluginLoading = true;
+        _pluginStarted = DateTime.UtcNow;
+        _pluginBusyLabel = "プラグインの一覧を読み込み中…";
+        RenderPluginStatus();
+
+        IProgress<string> progress = new Progress<string>(text =>
+        {
+            _pluginBusyLabel = text;
+            RenderPluginStatus();
+        });
+
+        var report = await Plugins.CheckAsync(machine, progress.Report);
+        _pluginLoading = false;
+        _pluginCache[machine.Id] = report;
+        _pluginReport = report;
+        _pluginStatus = report.Error ?? (report.OutdatedCount > 0 ? "更新の反映には DSH の再起動が必要です" : "すべて最新です");
+        RebuildPlugins();
+        RenderPluginStatus();
+
+        // The detail card shows the counts too, so refresh it when this machine is open.
+        if (_selectedId == machine.Id) RebuildList();
+    }
+
+    private void RebuildPlugins()
+    {
+        _pluginRows.Children.Clear();
+        var machine = _pluginMachine;
+        if (machine is null) return;
+
+        var report = _pluginReport;
+        _pluginTitle.Text = machine.DisplayName;
+
+        var parts = new List<string> { $"プロファイル {machine.Profile}" };
+        if (report is not null && report.Error is null)
+        {
+            parts.Add(report.Packages.Count == 0 ? "0 件" : $"{report.Packages.Count} 件");
+            if (report.OutdatedCount > 0) parts.Add($"更新 {report.OutdatedCount} 件");
+        }
+        _pluginSub.Text = string.Join(" · ", parts);
+
+        if (report is null || report.Error is not null)
+        {
+            if (report?.Error is not null)
+            {
+                var message = UiKit.Selectable(report.Error, 11, Theme.Attention);
+                message.Margin = new Thickness(2, 6, 2, 6);
+                _pluginRows.Children.Add(message);
+            }
+            else if (!_pluginLoading)
+            {
+                _pluginRows.Children.Add(UiKit.Text("プラグインを読み込んでいません。", 11, Theme.Muted));
+            }
+
+            UpdatePluginActions(report);
+            return;
+        }
+
+        if (report.Packages.Count == 0)
+        {
+            _pluginRows.Children.Add(UiKit.Text("プラグインはありません。", 11, Theme.Muted));
+            UpdatePluginActions(report);
+            return;
+        }
+
+        foreach (var entry in report.Packages)
+        {
+            _pluginRows.Children.Add(BuildPluginRow(machine, entry));
+        }
+
+        UpdatePluginActions(report);
+    }
+
+    private Border BuildPluginRow(Machine machine, PluginEntry entry)
+    {
+        var grid = new Grid { Height = 36 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var name = UiKit.Text(entry.Name, 11.5, entry.Outdated ? Theme.Text : Theme.Secondary, family: Theme.Mono);
+        name.ToolTip = entry.Spec;
+        grid.Children.Add(name);
+
+        var version = UiKit.Text(
+            entry.Outdated ? $"{entry.InstalledText} → {entry.Latest}" : entry.InstalledText,
+            10.5,
+            entry.Outdated ? Theme.Attention : Theme.Secondary,
+            entry.Outdated ? FontWeights.Medium : null,
+            Theme.Mono);
+        version.Margin = new Thickness(10, 0, 10, 0);
+        version.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(version, 1);
+        grid.Children.Add(version);
+
+        if (entry.Outdated)
+        {
+            var update = UiKit.Button("更新", false, () => _ = UpdatePluginsAsync(machine, new[] { entry }), 24, 10.5);
+            update.MinWidth = 56;
+            update.Padding = new Thickness(10, 0, 10, 0);
+            Grid.SetColumn(update, 2);
+            grid.Children.Add(update);
+        }
+        else
+        {
+            var state = UiKit.Text(entry.Ahead ? "先行版" : entry.FromRegistry ? "最新" : entry.SourceLabel, 10, Theme.Muted);
+            state.MinWidth = 56;
+            state.TextAlignment = TextAlignment.Right;
+            state.HorizontalAlignment = HorizontalAlignment.Right;
+            state.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(state, 2);
+            grid.Children.Add(state);
+        }
+
+        return new Border
+        {
+            BorderBrush = Theme.Line,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(2, 0, 2, 0),
+            Child = grid,
+        };
+    }
+
+    private void UpdatePluginActions(PluginReport? report)
+    {
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var outdated = report?.Packages.Where(package => package.Outdated).ToList() ?? new List<PluginEntry>();
+        if (outdated.Count > 0)
+        {
+            stack.Children.Add(UiKit.Button(
+                outdated.Count == 1 ? "更新" : $"すべて更新（{outdated.Count}）",
+                true,
+                () => _ = UpdatePluginsAsync(_pluginMachine!, outdated),
+                28,
+                11.5));
+        }
+
+        var restart = UiKit.Button("再起動", false, () => { if (_pluginMachine is not null) Act(_pluginMachine, "restart", true); }, 28, 10.5);
+        restart.Margin = new Thickness(8, 0, 0, 0);
+        restart.VerticalAlignment = VerticalAlignment.Center;
+        stack.Children.Add(restart);
+
+        _pluginActions.Child = stack;
+        _pluginActions.VerticalAlignment = VerticalAlignment.Center;
+    }
+
+    private async Task UpdatePluginsAsync(Machine machine, IReadOnlyList<PluginEntry> picks)
+    {
+        if (_pluginLoading || picks.Count == 0) return;
+
+        var plan = string.Join("\n", picks.Select(pick => $"dsh plugin --profile {machine.Profile} add {pick.Name}@{pick.Latest}"));
+        var confirm = ConfirmWindow.Ask(this,
+            picks.Count == 1 ? $"{picks[0].Name} を更新しますか" : $"プラグイン {picks.Count} 件を更新しますか",
+            picks.Count == 1
+                ? $"{picks[0].InstalledText} から {picks[0].Latest} に更新します。互換性は DSH が検査し、合わなければ元に戻ります。"
+                : "選んだプラグインを最新版にします。互換性は DSH が検査し、合わなければ元に戻ります。",
+            plan + "\n\n反映には DSH の再起動が必要です。",
+            picks.Count == 1 ? "更新" : $"{picks.Count} 件を更新");
+        if (!confirm) return;
+
+        _pluginLoading = true;
+        _pluginStarted = DateTime.UtcNow;
+        _pluginBusyLabel = "更新中…";
+        RenderPluginStatus();
+
+        IProgress<string> progress = new Progress<string>(text =>
+        {
+            _pluginBusyLabel = text;
+            RenderPluginStatus();
+        });
+
+        var (ok, message) = await Plugins.UpdateAsync(machine, picks, progress.Report);
+        _pluginLoading = false;
+        _pluginStatus = ok ? message : "";
+
+        await LoadPluginsAsync(machine, refresh: true);
+
+        if (!ok)
+        {
+            ConfirmWindow.Info(this, machine.DisplayName, message);
+        }
+    }
+
+    private void RenderPluginStatus()
+    {
+        _pluginProgress.Visibility = _pluginLoading ? Visibility.Visible : Visibility.Collapsed;
+        _pluginNote.Foreground = _pluginLoading ? Theme.Muted : Theme.Secondary;
+        _pluginNote.Text = _pluginLoading
+            ? $"{_pluginBusyLabel} {(DateTime.UtcNow - _pluginStarted).TotalSeconds:0}s"
+            : _pluginStatus;
     }
 
     private async void Act(Machine machine, string verb, bool confirm)

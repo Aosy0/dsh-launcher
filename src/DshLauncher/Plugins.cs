@@ -1,0 +1,471 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
+
+namespace DshLauncher;
+
+/// <summary>1 つのプラグイン（<c>~/.dsh/profiles/&lt;profile&gt;/package.json</c> の依存）。</summary>
+internal sealed class PluginEntry
+{
+    public string Name { get; set; } = "";
+    /// <summary>package.json に書かれている指定子（<c>0.3.39</c> / <c>github:…#v1</c> / <c>link:…</c>）。</summary>
+    public string Spec { get; set; } = "";
+    /// <summary>インストール済みの版。読めないときは null。</summary>
+    public string? Version { get; set; }
+    /// <summary>registry の最新版。ピン留め（github / tgz / link）や取得失敗では null。</summary>
+    public string? Latest { get; set; }
+
+    /// <summary>registry の版指定（github / tgz / link ではない）。</summary>
+    public bool FromRegistry => !(Spec.StartsWith("link:", StringComparison.OrdinalIgnoreCase)
+        || Spec.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+        || Spec.StartsWith("github:", StringComparison.OrdinalIgnoreCase)
+        || Spec.StartsWith("git+", StringComparison.OrdinalIgnoreCase)
+        || Spec.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        || Spec.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || Spec.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>最新版があり、それより古い。</summary>
+    public bool Outdated => FromRegistry && Latest is not null
+        && (Version is null || DshUpdates.Compare(Latest, Version) > 0);
+
+    /// <summary>registry の latest より新しい（alpha などを先行導入している）。</summary>
+    public bool Ahead => FromRegistry && Latest is not null && Version is not null
+        && DshUpdates.Compare(Version, Latest) > 0;
+
+    [JsonIgnore]
+    public string InstalledText => Version ?? "未導入";
+
+    /// <summary>右側に出す版の説明（<c>0.32.1 → 0.33.0</c> / <c>先行版</c> / <c>GitHub</c>）。</summary>
+    [JsonIgnore]
+    public string VersionText
+    {
+        get
+        {
+            if (!FromRegistry)
+            {
+                return Version is null ? SourceLabel : $"{Version} · {SourceLabel}";
+            }
+
+            if (Latest is null)
+            {
+                return Version is null ? "—" : $"{Version} · 最新を確認できません";
+            }
+
+            if (Outdated)
+            {
+                return $"{InstalledText} → {Latest}";
+            }
+
+            return Ahead ? $"{Version} · 先行版" : $"{Version} · 最新";
+        }
+    }
+
+    [JsonIgnore]
+    public string SourceLabel => Spec.StartsWith("github:", StringComparison.OrdinalIgnoreCase)
+        ? "GitHub"
+        : Spec.StartsWith("link:", StringComparison.OrdinalIgnoreCase) || Spec.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+            ? "ローカル"
+            : Spec.StartsWith("http", StringComparison.OrdinalIgnoreCase) || Spec.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase)
+                ? "アーカイブ"
+                : "npm";
+}
+
+/// <summary>1 マシンのプラグイン一覧と、最新版の確認結果。</summary>
+internal sealed class PluginReport
+{
+    public string Profile { get; set; } = "";
+    public string? Directory { get; set; }
+    public string? Error { get; set; }
+    public List<PluginEntry> Packages { get; set; } = new();
+
+    [JsonIgnore]
+    public int OutdatedCount => Packages.Count(package => package.Outdated);
+
+    [JsonIgnore]
+    public bool HasPackages => Packages.Count > 0;
+}
+
+/// <summary>
+/// プラグインの版を読み、registry の最新版と比べる。
+/// 読み取りは 1 本の node スクリプトにまとめ、ローカルと SSH 先で同じものを使う。
+/// </summary>
+internal static class Plugins
+{
+    private static readonly HttpClient Http = CreateClient();
+    private static readonly object Gate = new();
+    private static readonly Dictionary<string, (string? Version, DateTime At)> LatestCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan LatestTtl = TimeSpan.FromMinutes(10);
+
+    private static readonly JsonSerializerOptions ProbeJson = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>そのマシンのプラグインを読み、registry の最新版を付けて返す。</summary>
+    public static async Task<PluginReport> CheckAsync(Machine machine, Action<string>? progress = null)
+    {
+        progress?.Invoke("プラグインの一覧を読み込み中…");
+        var report = await ProbeAsync(machine);
+
+        if (report.Error is not null)
+        {
+            return report;
+        }
+
+        var registry = report.Packages.Where(package => package.FromRegistry).ToList();
+        if (registry.Count > 0)
+        {
+            var done = 0;
+            await Task.WhenAll(registry.Select(async entry =>
+            {
+                entry.Latest = await LatestAsync(entry.Name).ConfigureAwait(false);
+                var count = System.Threading.Interlocked.Increment(ref done);
+                progress?.Invoke($"最新版を確認中… {count} / {registry.Count}");
+            })).ConfigureAwait(false);
+        }
+
+        report.Packages = report.Packages
+            .OrderByDescending(package => package.Outdated)
+            .ThenBy(package => package.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return report;
+    }
+
+    /// <summary>
+    /// 選んだプラグインを最新版にする。互換ゲートを通すため <c>dsh plugin add</c> 経由で入れる
+    /// （<c>pnpm update --latest</c> は engines / peerDependencies の検査を飛ばす）。
+    /// </summary>
+    public static async Task<(bool Ok, string Message)> UpdateAsync(Machine machine, IReadOnlyList<PluginEntry> picks, Action<string>? progress = null)
+    {
+        if (picks.Count == 0)
+        {
+            return (true, "更新するものはありません。");
+        }
+
+        var failures = new List<string>();
+        foreach (var pick in picks)
+        {
+            var version = pick.Latest;
+            if (version is null)
+            {
+                failures.Add($"{pick.Name}: 最新版を確認できませんでした");
+                continue;
+            }
+
+            progress?.Invoke($"{pick.Name} を {version} に更新中…");
+            var spec = $"{pick.Name}@{version}";
+            var (exit, output) = await RunDshAsync(machine, new[] { "plugin", "--profile", machine.Profile, "add", spec });  // ponytail: 1 件ずつ順に実行する。並列にすると package.json の書き込みが衝突する
+            if (exit != 0)
+            {
+                failures.Add($"{pick.Name}: {Tail(output, 4)}");
+            }
+        }
+
+        foreach (var name in picks.Select(pick => pick.Name))
+        {
+            lock (Gate)
+            {
+                LatestCache.Remove(name);
+            }
+        }
+
+        return failures.Count == 0
+            ? (true, $"{picks.Count} 件を更新しました。反映には DSH の再起動が必要です。")
+            : (false, string.Join("\n", failures) + Hint(string.Join("\n", failures)));
+    }
+
+    /// <summary>
+    /// pnpm はストア全体の操作ロックを取るので、別の pnpm が走っていると失敗する。
+    /// 生の <c>EBUSY</c> / <c>os error 5</c> だけでは何をすればいいのか分からないため言い換える。
+    /// </summary>
+    private static string Hint(string output)
+    {
+        var locked = output.Contains("all-stores.lock", StringComparison.Ordinal)
+            || output.Contains("os error 5", StringComparison.Ordinal)
+            || output.Contains("EBUSY", StringComparison.Ordinal)
+            || output.Contains("EPERM", StringComparison.Ordinal)
+            || output.Contains("resource busy", StringComparison.Ordinal);
+        return locked
+            ? "\n\npnpm のストア操作ロックで止まりました。数秒おいてもう一度試し、それでも駄目なら DSH を停止してから更新してください。"
+            : string.Empty;
+    }
+
+    /// <summary>registry の <c>latest</c> タグ。取得できなければ null（キャッシュは 10 分）。</summary>
+    private static async Task<string?> LatestAsync(string name)
+    {
+        lock (Gate)
+        {
+            if (LatestCache.TryGetValue(name, out var cached) && DateTime.UtcNow - cached.At < LatestTtl)
+            {
+                return cached.Version;
+            }
+        }
+
+        string? version = null;
+        try
+        {
+            // scoped パッケージの / はそのままだとレジストリ側で弾かれるので %2f にする。
+            var url = $"https://registry.npmjs.org/-/package/{name.Replace("/", "%2f", StringComparison.Ordinal)}/dist-tags";
+            using var response = await Http.GetAsync(url).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                if (document.RootElement.TryGetProperty("latest", out var latest))
+                {
+                    version = latest.GetString();
+                }
+            }
+        }
+        catch
+        {
+            // 最新版は取れなくても一覧は出す（ピン留めと同じ表示になる）。
+        }
+
+        lock (Gate)
+        {
+            LatestCache[name] = (version, DateTime.UtcNow);
+        }
+
+        return version;
+    }
+
+    private static async Task<PluginReport> ProbeAsync(Machine machine)
+    {
+        var script = ProbeScript(machine.Profile);
+        int exit;
+        string output;
+
+        if (machine.Kind == MachineKind.Local)
+        {
+            (exit, output) = await Task.Run(() => RunNodeLocal(script)).ConfigureAwait(false);
+        }
+        else
+        {
+            var alias = machine.SshAlias ?? machine.Name;
+            var command = machine.Platform == "windows" ? "cmd /d /c node" : "node";
+            var (code, stdout, stderr) = await Ssh.RunAsync(alias, command, 30, script).ConfigureAwait(false);
+            exit = code;
+            output = stdout + stderr;
+        }
+
+        if (exit != 0)
+        {
+            return new PluginReport
+            {
+                Profile = machine.Profile,
+                Error = $"プラグインの一覧を読めませんでした: {Tail(output, 4)}",
+            };
+        }
+
+        try
+        {
+            var result = JsonSerializer.Deserialize<ProbeResult>(output, ProbeJson);
+            if (result is null)
+            {
+                return new PluginReport { Profile = machine.Profile, Error = "プラグインの一覧が空でした" };
+            }
+
+            return new PluginReport
+            {
+                Profile = string.IsNullOrEmpty(result.Profile) ? machine.Profile : result.Profile!,
+                Directory = result.Dir,
+                Error = result.Error,
+                Packages = result.Packages
+                    .Select(item => new PluginEntry { Name = item.Name, Spec = item.Spec, Version = string.IsNullOrEmpty(item.Version) ? null : item.Version })
+                    .ToList(),
+            };
+        }
+        catch (JsonException error)
+        {
+            return new PluginReport { Profile = machine.Profile, Error = $"プラグインの一覧を解釈できませんでした: {error.Message}" };
+        }
+    }
+
+    /// <summary>
+    /// プロファイルの package.json と node_modules の実版を 1 回の node 実行で集める。
+    /// 引用符を持ち込まないため、文字列はすべて単一引用符で書く。
+    /// </summary>
+    private static string ProbeScript(string profile)
+    {
+        var literal = "'" + profile.Replace("\\", "\\\\").Replace("'", "\\'") + "'";
+        return $$"""
+            const fs = require('fs'), path = require('path'), os = require('os');
+            const profile = {{literal}};
+            const out = { profile: profile, dir: null, error: null, packages: [] };
+            try {
+              const dir = path.join(os.homedir(), '.dsh', 'profiles', profile);
+              out.dir = dir;
+              const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+              const deps = (pkg && pkg.dependencies) || {};
+              const names = Object.keys(deps).sort();
+              for (let i = 0; i < names.length; i++) {
+                const name = names[i];
+                let version = null;
+                try {
+                  version = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8')).version || null;
+                } catch (e) { }
+                out.packages.push({ name: name, spec: String(deps[name]), version: version });
+              }
+            } catch (e) {
+              out.error = String((e && e.message) || e);
+            }
+            process.stdout.write(JSON.stringify(out));
+            """;
+    }
+
+    private static (int Exit, string Output) RunNodeLocal(string script)
+    {
+        try
+        {
+            var info = new ProcessStartInfo("node")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                // pnpm and node write UTF-8; without this the Japanese messages of a
+                // failed install come back as mojibake.
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
+            };
+            info.ArgumentList.Add("-e");
+            info.ArgumentList.Add(script);
+
+            using var process = Process.Start(info);
+            if (process is null)
+            {
+                return (-1, "node を起動できませんでした");
+            }
+
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(30_000))
+            {
+                try { process.Kill(true); } catch { }
+                return (-2, "node が 30 秒で応答しませんでした");
+            }
+
+            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        }
+        catch (Exception error)
+        {
+            return (-1, error.Message);
+        }
+    }
+
+    /// <summary>そのマシンで <c>dsh plugin …</c> を実行する。</summary>
+    private static async Task<(int Exit, string Output)> RunDshAsync(Machine machine, string[] arguments)
+    {
+        if (machine.Kind == MachineKind.Local)
+        {
+            var line = Quote(Local.DshCommand()) + " " + string.Join(" ", arguments.Select(Quote));
+            return await Task.Run(() => RunCaptured("cmd", new[] { "/d", "/c", line }, 300_000)).ConfigureAwait(false);
+        }
+
+        var alias = machine.SshAlias ?? machine.Name;
+        var args = string.Join(" ", arguments.Select(argument => $"'{argument.Replace("'", "'\\''")}'"));
+        if (machine.Platform == "windows")
+        {
+            var script = string.Join("\n", new[]
+            {
+                "$ErrorActionPreference = 'Continue'",
+                "$dsh = Join-Path $env:APPDATA 'npm\\dsh.cmd'",
+                "if (-not (Test-Path $dsh)) { $dsh = 'dsh' }",
+                $"& $dsh {args}",
+                "exit $LASTEXITCODE",
+            });
+            var (exit, stdout, stderr) = await Ssh.RunPowerShellAsync(alias, script, 300).ConfigureAwait(false);
+            return (exit, stdout + stderr);
+        }
+
+        var posix = string.Join("\n", new[]
+        {
+            "PATH=\"$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"",
+            $"dsh {args}",
+            "exit $?",
+        });
+        var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 300, posix).ConfigureAwait(false);
+        return (code, outText + errText);
+    }
+
+    private static (int Exit, string Output) RunCaptured(string file, string[] arguments, int timeoutMs)
+    {
+        try
+        {
+            var info = new ProcessStartInfo(file)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
+            };
+            foreach (var argument in arguments)
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            using var process = Process.Start(info);
+            if (process is null)
+            {
+                return (-1, $"{file} を起動できませんでした");
+            }
+
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(timeoutMs))
+            {
+                try { process.Kill(true); } catch { }
+                return (-2, $"{timeoutMs / 1000} 秒で応答しませんでした");
+            }
+
+            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        }
+        catch (Exception error)
+        {
+            return (-1, error.Message);
+        }
+    }
+
+    /// <summary>cmd.exe の引数用に引用する（空白や記号を含むパス対策）。</summary>
+    private static string Quote(string value) =>
+        value.Length > 0 && value.IndexOfAny(new[] { ' ', '\t', '&', '(', ')', '^' }) < 0 ? value : $"\"{value}\"";
+
+    private static string Tail(string text, int lines)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            return "(出力なし)";
+        }
+
+        var split = trimmed.Split('\n');
+        return split.Length <= lines ? trimmed : string.Join("\n", split.Skip(split.Length - lines)).Trim();
+    }
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("dshl-plugin-check");
+        return client;
+    }
+
+    private sealed class ProbeResult
+    {
+        public string? Profile { get; set; }
+        public string? Dir { get; set; }
+        public string? Error { get; set; }
+        public List<ProbePackage> Packages { get; set; } = new();
+    }
+
+    private sealed class ProbePackage
+    {
+        public string Name { get; set; } = "";
+        public string Spec { get; set; } = "";
+        public string? Version { get; set; }
+    }
+}
