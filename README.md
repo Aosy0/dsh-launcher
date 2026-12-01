@@ -161,6 +161,19 @@ cd mac
   ログは `%APPDATA%\DshLauncher\logs\dsh-update.log`。
 - 対象は**この PC（ローカル）のみ**。リモートは「DSH をセットアップ…」で導入する（macOS 版は未対応）。
 
+### プラグインの更新（Windows）
+
+マシンごとに、その DSH プロファイルのプラグインを一覧して更新できる。
+
+- 選択中のマシンの詳細にある「プラグイン」行から開く。`現行 → 最新` を出し、更新があるものを上に並べる。
+  ローカルは起動時に静かに確認して件数だけ出す（個別に開かなくても気づける）。
+- 最新版は npm の dist-tags で確認する。`link:` / `.tgz` / `github:` で入れたものは追跡しない。
+- 適用は 1 件ずつ `dsh plugin --profile <profile> add <name>@<version>`。DSH の互換ゲートを通すため
+  `pnpm update --latest` は使わない。失敗したものだけ理由を出し、成功件数をダイアログに表示する。
+- 反映には DSH の再起動が要る。フッタの「再起動」からそのまま実行できる。
+- 注意: 低い整合性ラベルのフォルダ（`%USERPROFILE%\Documents` など）から起動していると、pnpm が
+  ストアのロックを開けず `os error 5` で失敗する。フォルダに medium を設定するか、別の場所に置く。
+
 ### リモート
 
 `~/.ssh/config` の Host エイリアスをそのまま使う。認証は鍵 / ssh-agent のみで、パスワードは保存しない
@@ -244,6 +257,7 @@ dshl open [machine] [--dry-run]
 dshl pwa [--open] [--dry-run] [--json]
 dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
 dshl dsh-update [--check] [--dry-run] [--json]
+dshl plugins [machine] [--update [--yes]] [--json]
 dshl gui
 dshl --version
 ```
@@ -251,12 +265,14 @@ dshl --version
 - Windows のみ: `dshl update [--check] [--dry-run] [--json]`（アプリ内更新）。
 - Windows のみ: `dshl dsh-update [--check] [--dry-run] [--json]`（DSH 本体の更新。`--check` は確認だけ、
   `--dry-run` は実行内容の表示）。更新の必要がなければ終了コード `2`。
+- Windows のみ: `dshl plugins [machine] [--update [--yes]] [--json]`（プラグインの一覧と更新）。
+  `--update` は `--yes` が無いと計画を出すだけで終わる。更新が無ければ終了コード `2`。
 - macOS の開発用: `dshl snapshot <out.png>`（一覧をオフスクリーン描画。SSH から `screencapture` が
   使えない環境の確認用。ユーザー向け機能ではない）。
 - `--config <path>` で別の `hosts.json` を使える（ラボ検証用）。
 - 終了コード: `0` 成功 / `1` エラー / `2` 変更なし / `3` 到達不可 / `4` 要セットアップ。
 
-## 実装状況（v0.1.19 / 2026-11-23）
+## 実装状況（v0.1.20 / 2026-12-01）
 
 | 機能 | Windows | macOS |
 |---|---|---|
@@ -276,6 +292,7 @@ dshl --version
 | 新しいブラウザの認証 URL（`?token=` 付き）の発行 | ✅ 実機確認（リモートは SSH トンネル） | ✅ 実機確認（ローカルのみ） |
 | アプリ内更新（通知 → ダウンロード → 置き換え → 再起動） | ✅ 実装・実機確認 | — |
 | DSH 本体の更新（npm の dist-tags から最新を確認 → 停止 → インストール → 起動） | ✅ 実装（ラボで GUI/CLI 確認） | — |
+| プラグインの更新（プロファイルの一覧・最新確認・選択して適用 → 再起動） | ✅ 実装（GUI/CLI 確認） | — |
 | 配布（Release / インストーラ / アイコン） | ✅ v0.1.10 から | ✅ .app / zip / `install.sh` |
 | URL の編集 UI / フィルタ表示（9台以上） | ⏳ 次段 | ⏳ 次段 |
 
@@ -347,6 +364,21 @@ macOS 版は v0.1.16 が初版です。以下はプラットフォームごと�
 - **未対応**: アプリ内更新、PWA 初回認証の自動化、リモートの認証 URL、公証（ad-hoc 署名のみ）。
 
 ### Windows 版
+
+#### v0.1.20
+
+- **マシンごとのプラグイン更新ページを追加した。** マシン詳細の「プラグイン」行から専用ページを開き、
+  そのプロファイルのプラグインを `現行 → 最新` で一覧する。更新があるものを上に並べ、`更新`・
+  `すべて更新`・`再起動` を提供する。ローカルは起動時に件数だけ確認して詳細に出す。
+  - 一覧は node 1 本のプローブ（`package.json` と `node_modules/<name>/package.json`）で取得し、ローカル
+    とリモートで同じ実装を使う。ローカルは `node -e`、SSH は stdin 渡し。
+  - 更新は 1 件ずつ `dsh plugin --profile <profile> add <name>@<version>`。`link:` / `.tgz` / `github:` は
+    追跡しない。反映には DSH の再起動が要る。
+  - 子プロセスの出力を UTF-8 で読むように修正（化けていた pnpm のエラーが読めるようになった）。
+    pnpm のストア操作ロックで止まったときは、待って再試行するよう促す文言に変える。
+  - スクロールバーをテーマに合わせ、マシン詳細の行（URL・DSH・プラグイン・実行コマンド）を
+    すべて行全体クリックにそろえた（行の高さは据え置き）。
+  - CLI: `dshl plugins [machine] [--update [--yes]] [--json]`。
 
 #### v0.1.19
 
