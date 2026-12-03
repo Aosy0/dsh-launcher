@@ -78,10 +78,32 @@ internal static class Local
         if (existing is not null)
             return (true, $"already running (PID {existing})");
 
+        var overlay = Recovery.OverlayPath(machine.Id);
+        var first = await StartOnceAsync(machine, overlay, log);
+        if (first.Ok) return first;
+
+        // One automatic recovery: clean up the failed wrapper, disable the plugin
+        // named by the startup log (through a launcher-owned overlay) and retry.
+        log?.Invoke("start failed; checking the startup log");
+        await StopAsync(machine);
+        var package = TryDisableCrashingPlugin(machine, overlay, log);
+        log?.Invoke("retrying the start");
+        var retry = await StartOnceAsync(machine, overlay, log);
+        if (!retry.Ok)
+            return (false, retry.Message + $"; log: {LogPath(machine)}");
+        return package is null
+            ? (true, "再起動で復帰しました")
+            : (true, $"{package} を一時的に無効化して再起動しました（{overlay}）");
+    }
+
+    private static async Task<(bool Ok, string Message)> StartOnceAsync(
+        Machine machine, string overlay, Action<string>? log)
+    {
         // Run through a small wrapper script so the dsh process owns its stdio
         // (a redirected pipe held by a detached child would hang the caller).
         var script = RunScriptPath(machine);
         var logFile = LogPath(machine);
+        var patch = File.Exists(overlay) ? $" --patch \"{overlay}\"" : "";
         var lines = new List<string> { "@echo off" };
         foreach (var pair in machine.Environment)
         {
@@ -94,7 +116,7 @@ internal static class Local
             lines.Add($"for /f \"delims=\" %%A in ('powershell -NoProfile -Command \"[Environment]::GetEnvironmentVariable('{key}','User')\"') do set \"{key}=%%A\"");
         }
         lines.Add("cd /d \"%USERPROFILE%\"");
-        lines.Add($"\"{DshCommand()}\" {machine.Profile} --port {machine.Port} --no-open >> \"{logFile}\" 2>&1");
+        lines.Add($"\"{DshCommand()}\" {machine.Profile}{patch} --port {machine.Port} --no-open >> \"{logFile}\" 2>&1");
         var content = string.Join("\r\n", lines) + "\r\n";
         var hiddenLauncher = HiddenLauncherPath(machine);
         var vbs = string.Join("\r\n",
@@ -135,6 +157,48 @@ internal static class Local
             : (false, "timed out waiting for the port");
     }
 
+    /// <summary>Disable the plugin named by the last startup crash in the launcher-owned overlay.</summary>
+    private static string? TryDisableCrashingPlugin(Machine machine, string overlay, Action<string>? log)
+    {
+        var package = Recovery.FindCrashingPackage(Tail(machine, 400));
+        if (package is null) return null;
+        var dump = DumpConfig(machine.Profile);
+        if (dump is null) return null;
+        var id = Recovery.FindEntryId(dump, package);
+        if (id is null)
+        {
+            log?.Invoke($"could not map {package} to a config entry");
+            return null;
+        }
+        var existing = File.Exists(overlay) ? File.ReadAllText(overlay) : null;
+        var next = Recovery.AppendDisable(existing, id);
+        if (next == existing) return null;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(overlay)!);
+            File.WriteAllText(overlay, next, new UTF8Encoding(false));
+        }
+        catch (Exception error)
+        {
+            log?.Invoke("cannot write the auto-disable overlay: " + error.Message);
+            return null;
+        }
+        log?.Invoke($"disabled {package} (id: {id})");
+        return package;
+    }
+
+    /// <summary>Composed config tree; used to map a crashing package to its entry id.</summary>
+    private static string? DumpConfig(string profile)
+    {
+        var script = "& '" + DshCommand().Replace("'", "''") + "' --profile '" +
+                     profile.Replace("'", "''") + "' --dump-config";
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        var result = Run("powershell", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded, 60_000);
+        return result.Exit == 0 && result.Output.Contains("id:", StringComparison.Ordinal)
+            ? result.Output
+            : null;
+    }
+
     private static (int Exit, string Output) Run(string file, string arguments, int timeoutMs)
     {
         try
@@ -160,36 +224,37 @@ internal static class Local
     public static async Task<(bool Ok, string Message)> StopAsync(Machine machine)
     {
         var pid = Ports.ListenerPid(machine.Port);
-        if (pid is null) return (true, "already stopped");
-
-        try
+        if (pid is not null)
         {
-            using var kill = Process.Start(new ProcessStartInfo("taskkill", $"/PID {pid} /T /F")
+            try
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
-            kill?.WaitForExit(15_000);
-        }
-        catch (Exception error)
-        {
-            return (false, error.Message);
+                using var kill = Process.Start(new ProcessStartInfo("taskkill", $"/PID {pid} /T /F")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                kill?.WaitForExit(15_000);
+            }
+            catch (Exception error)
+            {
+                return (false, error.Message);
+            }
+
+            var closed = await Ports.WaitUntilClosedAsync(machine.Port, 20_000);
+            if (!closed) return (false, "port still in use");
         }
 
-        var closed = await Ports.WaitUntilClosedAsync(machine.Port, 20_000);
-        if (!closed) return (false, "port still in use");
-
-        // Clean up the one-shot task and any wrapper process left from an older
-        // run (for example a visible console started before the hidden launcher).
+        // Clean up the one-shot task and any wrapper process left from a failed
+        // start (a crashed server already exited, but its wrapper may survive).
         Run("schtasks", $"/Delete /F /TN \"DshLauncher\\start-{machine.Id}\"", 10_000);
         var scriptPath = RunScriptPath(machine);
         var ps = "Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" | Where-Object { $_.CommandLine -like '*" +
                  scriptPath + "*' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null }";
         Run("powershell", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " +
                           Convert.ToBase64String(Encoding.Unicode.GetBytes(ps)), 15_000);
-        return (true, "stopped");
+        return (true, pid is null ? "already stopped" : "stopped");
     }
 
     public static async Task<(bool Ok, string Message)> RestartAsync(Machine machine, Action<string>? log = null)

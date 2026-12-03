@@ -20,6 +20,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0].Equals("--selftest", StringComparison.OrdinalIgnoreCase))
+            return Recovery.SelfTest() ? 0 : 1;
+
         if (args.Length > 0 && !args[0].Equals("gui", StringComparison.OrdinalIgnoreCase))
         {
             ConsoleBridge.Init();
