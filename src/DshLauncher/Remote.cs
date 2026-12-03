@@ -443,7 +443,7 @@ function Start-Dsh {
   if (-not $dsh) { Emit "needs-setup" @{ reason = "dsh not found" }; exit 4 }
   $cmdText = "@echo off`r`ncd /d `"%USERPROFILE%`"`r`n`"$dsh`" $ProfileName --port $Port --no-open >> `"$log`" 2>&1"
   [IO.File]::WriteAllText($runCmd, $cmdText, (New-Object System.Text.UTF8Encoding($false)))
-  $vbs = 'Set sh = CreateObject("WScript.Shell")' + "`r`n" + 'sh.Run Chr(34) & "' + $runCmd + '" & Chr(34), 0, False'
+  $vbs = 'Set sh = CreateObject("WScript.Shell")' + "`r`n" + 'sh.Run "cmd.exe /d /c " & Chr(34) & "' + $runCmd + '" & Chr(34), 0, False'
   [IO.File]::WriteAllText($runVbs, $vbs, (New-Object System.Text.UTF8Encoding($false)))
   schtasks /Create /F /TN $taskName /TR ("wscript.exe `"" + $runVbs + "`"") /SC ONCE /ST 00:00 /IT | Out-Null
   schtasks /Run /TN $taskName | Out-Null
