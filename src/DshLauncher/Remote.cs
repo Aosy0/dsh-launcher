@@ -261,17 +261,36 @@ internal static class Remote
     public static async Task<(bool Ok, string Message)> ActionAsync(Machine machine, string verb)
     {
         var alias = machine.SshAlias ?? machine.Id;
-        (int Exit, string Stdout, string Stderr) result;
-        if (machine.Platform == "windows")
+
+        async Task<(int Exit, string Stdout, string Stderr)> InvokeAsync()
         {
-            var script = "$s = Join-Path $env:USERPROFILE '.dsh\\dshl\\agent.ps1'; & $s -Verb '" + verb +
-                         "' -Port " + machine.Port + " -ProfileName '" + machine.Profile + "'";
-            result = await Ssh.RunPowerShellAsync(alias, script, 120);
+            if (machine.Platform == "windows")
+            {
+                // The marker is detected through stdout because PowerShell over SSH does
+                // not reliably preserve exit codes (a pwsh default shell rewrites exit 4).
+                var script = "$s = Join-Path $env:USERPROFILE '.dsh\\dshl\\agent.ps1'; " +
+                             "if (-not (Test-Path $s)) { '{\"state\":\"helper-missing\"}'; exit 4 }; " +
+                             "& $s -Verb '" + verb + "' -Port " + machine.Port + " -ProfileName '" + machine.Profile + "'";
+                return await Ssh.RunPowerShellAsync(alias, script, 120);
+            }
+            return await Ssh.RunAsync(alias,
+                "[ -f \"$HOME/.dsh/dshl/agent.sh\" ] || { printf '{\"state\":\"helper-missing\"}\\n'; exit 4; }; " +
+                "DSH_PORT=" + machine.Port + " DSH_PROFILE=" + machine.Profile +
+                " sh \"$HOME/.dsh/dshl/agent.sh\" " + verb, 120);
         }
-        else
+
+        var result = await InvokeAsync();
+
+        // A registered host may not have the helper yet (a PC that normally runs its own
+        // launcher locally never deploys one). Place it and retry once, instead of showing
+        // the raw PowerShell error.
+        if (result.Stdout.Contains("\"helper-missing\"", StringComparison.Ordinal))
         {
-            result = await Ssh.RunAsync(alias,
-                $"DSH_PORT={machine.Port} DSH_PROFILE={machine.Profile} sh \"$HOME/.dsh/dshl/agent.sh\" {verb}", 120);
+            var deploy = await DeployAsync(machine);
+            if (!deploy.Ok) return (false, "操作ヘルパーを配置できませんでした: " + deploy.Message);
+            result = await InvokeAsync();
+            if (result.Stdout.Contains("\"helper-missing\"", StringComparison.Ordinal))
+                return (false, "操作ヘルパーを配置できませんでした（リモートで見つかりません）");
         }
 
         if (result.Exit == 4) return (false, "needs setup");
