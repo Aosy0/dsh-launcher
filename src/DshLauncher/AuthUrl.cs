@@ -100,7 +100,9 @@ internal static class AuthUrls
         string[] lines;
         try
         {
-            lines = await MachineOps.TailAsync(machine, 2000);
+            // The helper log only has the token when this PC's helper started the remote DSH.
+            // A DSH started by the remote machine's own launcher keeps it in that launcher's log.
+            lines = await Remote.AuthLogLinesAsync(machine, 2000);
         }
         catch (Exception error)
         {

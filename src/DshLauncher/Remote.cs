@@ -414,6 +414,35 @@ internal static class Remote
         if (exit != 0 || stdout.Length == 0) return Array.Empty<string>();
         return stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
     }
+
+    /// <summary>
+    /// `dsh web:` lines from the helper log and from the remote machine's own launcher logs.
+    /// A DSH started by the machine's local launcher (not by this PC's helper) keeps its
+    /// one-time token in that launcher's log, so the remote auth URL needs both sources.
+    /// </summary>
+    public static async Task<string[]> AuthLogLinesAsync(Machine machine, int lines)
+    {
+        var alias = machine.SshAlias ?? machine.Id;
+        if (machine.Platform == "windows")
+        {
+            var script =
+                "$paths = @(); " +
+                "$h = Join-Path $env:USERPROFILE '.dsh\\dshl\\dsh-" + machine.Port + ".log'; " +
+                "if (Test-Path $h) { $paths += $h }; " +
+                "$d = Join-Path $env:APPDATA 'DshLauncher\\logs'; " +
+                "if (Test-Path $d) { $paths += Get-ChildItem $d -Filter *.log | Sort-Object LastWriteTime | ForEach-Object { $_.FullName } }; " +
+                "foreach ($p in $paths) { Get-Content $p -Tail " + lines + " -ErrorAction SilentlyContinue | Select-String 'dsh web:' | ForEach-Object { $_.Line } }";
+            var (exit, stdout, _) = await Ssh.RunPowerShellAsync(alias, script, 60);
+            if (exit != 0 || stdout.Length == 0) return Array.Empty<string>();
+            return stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        }
+        var posix = await Ssh.RunAsync(alias,
+            "for f in \"$HOME/.dsh/dshl/dsh.log\" \"$HOME/Library/Application Support/DshLauncher/logs/\"*.log; do " +
+            "[ -f \"$f\" ] && tail -n " + lines + " \"$f\" | grep 'dsh web:'; done; true", 60);
+        return posix.Stdout.Length == 0
+            ? Array.Empty<string>()
+            : posix.Stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    }
 }
 
 /// <summary>Remote helper scripts (deployed verbatim, small enough to audit).</summary>
