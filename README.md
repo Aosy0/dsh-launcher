@@ -181,8 +181,8 @@ cd mac
 
 - 状態検出は SSH 1 回。`uname -s` / `node -v` / `command -v dsh` / `~/.dsh` / ポートの LISTEN /
   ヘルパーの `status` をまとめて取得する。Linux / macOS は POSIX、Windows は PowerShell で判定。
-- 操作は `~/.dsh/dshl/agent.sh`（POSIX）/ `agent.ps1`（Windows）。`dshl setup <machine>` で配置し、
-  `--install` を付けると Node 24.9+ と dsh も導入する。自動では配置しない。
+- 操作は `~/.dsh/dshl/agent.sh`（POSIX）/ `agent.ps1`（Windows）。`dshl setup <machine>` で配置する。
+  操作時に無ければ自動でも配置する。`--install` を付けると Node 24.9+ と dsh も導入する。
 - macOS のリモートでは `setsid` が無いため `nohup` で起動し、停止は pidfile と `lsof` / `pgrep` で
   子孫を終了する。Windows リモートは UTF-8 BOM 付きの `agent.ps1` をタスクスケジューラ＋`wscript` で動かす。
 

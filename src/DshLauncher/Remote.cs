@@ -260,18 +260,56 @@ internal static class Remote
 
     public static async Task<(bool Ok, string Message)> ActionAsync(Machine machine, string verb)
     {
+        var result = await InvokeActionAsync(machine, verb);
+        if (result.Ok || verb is not ("start" or "restart") ||
+            !result.Message.Contains("timeout waiting for port", StringComparison.Ordinal))
+            return result;
+
+        // One automatic recovery: refresh the helper (older copies cannot apply
+        // the overlay), disable the plugin named by the startup log, and retry.
+        await DeployAsync(machine);
+        var package = await TryDisableCrashingPluginAsync(machine);
+        await InvokeActionAsync(machine, "stop");
+        var retry = await InvokeActionAsync(machine, verb);
+        if (!retry.Ok) return (false, retry.Message + " (再試行後も起動しません)");
+        return package is null
+            ? (true, "再起動で復帰しました")
+            : (true, $"{package} を一時的に無効化して再起動しました");
+    }
+
+    private static async Task<(bool Ok, string Message)> InvokeActionAsync(Machine machine, string verb)
+    {
         var alias = machine.SshAlias ?? machine.Id;
-        (int Exit, string Stdout, string Stderr) result;
-        if (machine.Platform == "windows")
+
+        async Task<(int Exit, string Stdout, string Stderr)> InvokeAsync()
         {
-            var script = "$s = Join-Path $env:USERPROFILE '.dsh\\dshl\\agent.ps1'; & $s -Verb '" + verb +
-                         "' -Port " + machine.Port + " -ProfileName '" + machine.Profile + "'";
-            result = await Ssh.RunPowerShellAsync(alias, script, 120);
+            if (machine.Platform == "windows")
+            {
+                // The marker is detected through stdout because PowerShell over SSH does
+                // not reliably preserve exit codes (a pwsh default shell rewrites exit 4).
+                var script = "$s = Join-Path $env:USERPROFILE '.dsh\\dshl\\agent.ps1'; " +
+                             "if (-not (Test-Path $s)) { '{\"state\":\"helper-missing\"}'; exit 4 }; " +
+                             "& $s -Verb '" + verb + "' -Port " + machine.Port + " -ProfileName '" + machine.Profile + "'";
+                return await Ssh.RunPowerShellAsync(alias, script, 120);
+            }
+            return await Ssh.RunAsync(alias,
+                "[ -f \"$HOME/.dsh/dshl/agent.sh\" ] || { printf '{\"state\":\"helper-missing\"}\\n'; exit 4; }; " +
+                "DSH_PORT=" + machine.Port + " DSH_PROFILE=" + machine.Profile +
+                " sh \"$HOME/.dsh/dshl/agent.sh\" " + verb, 120);
         }
-        else
+
+        var result = await InvokeAsync();
+
+        // A registered host may not have the helper yet (a PC that normally runs its own
+        // launcher locally never deploys one). Place it and retry once, instead of showing
+        // the raw PowerShell error.
+        if (result.Stdout.Contains("\"helper-missing\"", StringComparison.Ordinal))
         {
-            result = await Ssh.RunAsync(alias,
-                $"DSH_PORT={machine.Port} DSH_PROFILE={machine.Profile} sh \"$HOME/.dsh/dshl/agent.sh\" {verb}", 120);
+            var deploy = await DeployAsync(machine);
+            if (!deploy.Ok) return (false, "操作ヘルパーを配置できませんでした: " + deploy.Message);
+            result = await InvokeAsync();
+            if (result.Stdout.Contains("\"helper-missing\"", StringComparison.Ordinal))
+                return (false, "操作ヘルパーを配置できませんでした（リモートで見つかりません）");
         }
 
         if (result.Exit == 4) return (false, "needs setup");
@@ -296,6 +334,77 @@ internal static class Remote
             : (false, string.IsNullOrWhiteSpace(result.Stderr) ? "remote action failed" : result.Stderr.Trim());
     }
 
+    /// <summary>Disable the plugin named by the last startup crash in the remote overlay.</summary>
+    private static async Task<string?> TryDisableCrashingPluginAsync(Machine machine)
+    {
+        var package = Recovery.FindCrashingPackage(await TailAsync(machine, 400));
+        if (package is null) return null;
+        var dump = await DumpRemoteConfigAsync(machine);
+        if (dump is null) return null;
+        var id = Recovery.FindEntryId(dump, package);
+        if (id is null) return null;
+        var existing = await ReadRemoteOverlayAsync(machine);
+        var next = Recovery.AppendDisable(existing, id);
+        if (existing is not null && next == existing) return null;
+        return await WriteRemoteOverlayAsync(machine, next) ? package : null;
+    }
+
+    private static async Task<string?> DumpRemoteConfigAsync(Machine machine)
+    {
+        var alias = machine.SshAlias ?? machine.Id;
+        var profile = machine.Profile.Replace("'", "''");
+        if (machine.Platform == "windows")
+        {
+            var script = "$dsh = Join-Path $env:APPDATA 'npm\\dsh.cmd'; " +
+                         "if (-not (Test-Path $dsh)) { $c = Get-Command dsh -ErrorAction SilentlyContinue; if ($c) { $dsh = $c.Source } }; " +
+                         "if (-not $dsh) { exit 5 }; " +
+                         "& $dsh --profile '" + profile + "' --dump-config";
+            var result = await Ssh.RunPowerShellAsync(alias, script, 60);
+            return result.Exit == 0 && result.Stdout.Contains("id:", StringComparison.Ordinal) ? result.Stdout : null;
+        }
+        var posix = await Ssh.RunAsync(alias,
+            "PATH=\"$HOME/.dsh/npm-global/bin:$HOME/.dsh/runtime/node/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; " +
+            "for p in \"$HOME\"/.nvm/versions/node/*/bin; do [ -d \"$p\" ] && PATH=\"$p:$PATH\"; done; " +
+            "d=$(command -v dsh) || exit 5; \"$d\" --profile '" + profile + "' --dump-config", 60);
+        return posix.Exit == 0 && posix.Stdout.Contains("id:", StringComparison.Ordinal) ? posix.Stdout : null;
+    }
+
+    private static string OverlayExpression(Machine machine) =>
+        machine.Platform == "windows"
+            ? "$env:USERPROFILE + '\\.dsh\\dshl\\auto-disable-" + machine.Port + ".yml'"
+            : "\"$HOME/.dsh/dshl/auto-disable-" + machine.Port + ".yml\"";
+
+    private static async Task<string?> ReadRemoteOverlayAsync(Machine machine)
+    {
+        var alias = machine.SshAlias ?? machine.Id;
+        if (machine.Platform == "windows")
+        {
+            var result = await Ssh.RunPowerShellAsync(alias,
+                "$p = " + OverlayExpression(machine) + "; if (Test-Path $p) { [IO.File]::ReadAllText($p) }", 20);
+            return result.Exit == 0 && result.Stdout.Length > 0 ? result.Stdout : null;
+        }
+        var posix = await Ssh.RunAsync(alias, "cat " + OverlayExpression(machine) + " 2>/dev/null", 20);
+        return posix.Exit == 0 && posix.Stdout.Length > 0 ? posix.Stdout : null;
+    }
+
+    private static async Task<bool> WriteRemoteOverlayAsync(Machine machine, string text)
+    {
+        var alias = machine.SshAlias ?? machine.Id;
+        if (machine.Platform == "windows")
+        {
+            var script = "$p = " + OverlayExpression(machine) + "; " +
+                         "New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null; " +
+                         "$b = [Convert]::FromBase64String('" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) + "'); " +
+                         "[IO.File]::WriteAllBytes($p, $b); 'written'";
+            var result = await Ssh.RunPowerShellAsync(alias, script, 20);
+            return result.Exit == 0;
+        }
+        var posix = await Ssh.RunAsync(alias,
+            "mkdir -p \"$HOME/.dsh/dshl\" && cat > " + OverlayExpression(machine) + " && echo written",
+            20, text);
+        return posix.Exit == 0;
+    }
+
     public static async Task<string[]> TailAsync(Machine machine, int lines)
     {
         var alias = machine.SshAlias ?? machine.Id;
@@ -304,6 +413,35 @@ internal static class Remote
             : await Ssh.RunAsync(alias, $"tail -n {lines} \"$HOME/.dsh/dshl/dsh.log\" 2>/dev/null", 20);
         if (exit != 0 || stdout.Length == 0) return Array.Empty<string>();
         return stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>
+    /// `dsh web:` lines from the helper log and from the remote machine's own launcher logs.
+    /// A DSH started by the machine's local launcher (not by this PC's helper) keeps its
+    /// one-time token in that launcher's log, so the remote auth URL needs both sources.
+    /// </summary>
+    public static async Task<string[]> AuthLogLinesAsync(Machine machine, int lines)
+    {
+        var alias = machine.SshAlias ?? machine.Id;
+        if (machine.Platform == "windows")
+        {
+            var script =
+                "$paths = @(); " +
+                "$h = Join-Path $env:USERPROFILE '.dsh\\dshl\\dsh-" + machine.Port + ".log'; " +
+                "if (Test-Path $h) { $paths += $h }; " +
+                "$d = Join-Path $env:APPDATA 'DshLauncher\\logs'; " +
+                "if (Test-Path $d) { $paths += Get-ChildItem $d -Filter *.log | Sort-Object LastWriteTime | ForEach-Object { $_.FullName } }; " +
+                "foreach ($p in $paths) { Get-Content $p -Tail " + lines + " -ErrorAction SilentlyContinue | Select-String 'dsh web:' | ForEach-Object { $_.Line } }";
+            var (exit, stdout, _) = await Ssh.RunPowerShellAsync(alias, script, 60);
+            if (exit != 0 || stdout.Length == 0) return Array.Empty<string>();
+            return stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        }
+        var posix = await Ssh.RunAsync(alias,
+            "for f in \"$HOME/.dsh/dshl/dsh.log\" \"$HOME/Library/Application Support/DshLauncher/logs/\"*.log; do " +
+            "[ -f \"$f\" ] && tail -n " + lines + " \"$f\" | grep 'dsh web:'; done; true", 60);
+        return posix.Stdout.Length == 0
+            ? Array.Empty<string>()
+            : posix.Stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
     }
 }
 
@@ -318,6 +456,7 @@ PORT="${DSH_PORT:-3080}"
 PROFILE="${DSH_PROFILE:-web}"
 PIDF="$DIR/dsh.pid"
 LOG="$DIR/dsh.log"
+OVERLAY="$DIR/auto-disable-$PORT.yml"
 add_paths() {
   PATH="$HOME/.dsh/npm-global/bin:$HOME/.dsh/runtime/node/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
   for p in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$p" ] && PATH="$p:$PATH"; done
@@ -350,10 +489,15 @@ do_start() {
   d=$(find_dsh) || { printf '{"state":"needs-setup","reason":"dsh not found","port":%s}\n' "$PORT"; return 4; }
   mkdir -p "$DIR" || return 1
   cd "$HOME" || return 1
-  if command -v setsid >/dev/null 2>&1; then
-    setsid nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+  if [ -f "$OVERLAY" ]; then
+    set -- "$d" "$PROFILE" --patch "$OVERLAY" --port "$PORT" --no-open
   else
-    nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+    set -- "$d" "$PROFILE" --port "$PORT" --no-open
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$@" >>"$LOG" 2>&1 &
+  else
+    nohup "$@" >>"$LOG" 2>&1 &
   fi
   printf '%s\n' "$!" > "$PIDF"
   i=0
@@ -422,9 +566,11 @@ function Start-Dsh {
   if ($p) { Emit "running" @{ pid = $p }; return }
   $dsh = Get-DshPath
   if (-not $dsh) { Emit "needs-setup" @{ reason = "dsh not found" }; exit 4 }
-  $cmdText = "@echo off`r`ncd /d `"%USERPROFILE%`"`r`n`"$dsh`" $ProfileName --port $Port --no-open >> `"$log`" 2>&1"
+  $overlay = Join-Path $dir ("auto-disable-" + $Port + ".yml")
+  $patch = if (Test-Path $overlay) { ' --patch "' + $overlay + '"' } else { "" }
+  $cmdText = "@echo off`r`ncd /d `"%USERPROFILE%`"`r`n`"$dsh`" $ProfileName$patch --port $Port --no-open >> `"$log`" 2>&1"
   [IO.File]::WriteAllText($runCmd, $cmdText, (New-Object System.Text.UTF8Encoding($false)))
-  $vbs = 'Set sh = CreateObject("WScript.Shell")' + "`r`n" + 'sh.Run Chr(34) & "' + $runCmd + '" & Chr(34), 0, False'
+  $vbs = 'Set sh = CreateObject("WScript.Shell")' + "`r`n" + 'sh.Run "cmd.exe /d /c " & Chr(34) & "' + $runCmd + '" & Chr(34), 0, False'
   [IO.File]::WriteAllText($runVbs, $vbs, (New-Object System.Text.UTF8Encoding($false)))
   schtasks /Create /F /TN $taskName /TR ("wscript.exe `"" + $runVbs + "`"") /SC ONCE /ST 00:00 /IT | Out-Null
   schtasks /Run /TN $taskName | Out-Null
@@ -446,7 +592,6 @@ switch ($Verb) {
 }
 """;
 }
-
 
 
 
