@@ -44,7 +44,9 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   **3xx（`Set-Cookie: dsh-auth-…` 付き）を返すものだけ**を発行する（再起動前の古い行は 401 で捨てる）。
   検証クライアントは Cookie を保持しない（保持すると古いトークンでも 303 になる）。トークンは保存しない。
   リモートは SSH 転送（`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<port>`）越しに同じ検証をする。
-  URL は `127.0.0.1:<local>` の**この PC 用**で、ランチャー（または `--tunnel` の CLI）の実行中だけ有効。
+  表示する URL は、`hosts.json` の `url`、無ければ起動ログの非ループバック URL（Tailscale など）を優先し、
+  同じネットワーク上のほかの端末から開ける。どちらも無ければ `127.0.0.1:<local>` の**この PC 用**で、
+  ランチャー（または `--tunnel` の CLI）の実行中だけ有効。
   UI はボトムバー「認証 URL」（選択中のマシン）・行メニュー・トレイ、CLI は
   `dshl auth-url [--tunnel] [--copy] [--open] [--json]`。macOS 版（`AuthURL.swift`）はローカルのみ。
 - **アプリ内更新**: `Update.cs`。`releases/latest` を確認し、実行中の exe と同じ種類のアセットを
