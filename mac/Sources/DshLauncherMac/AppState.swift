@@ -14,6 +14,7 @@ final class AppState: ObservableObject {
     @Published var confirm: ConfirmRequest?
     @Published var logView: LogViewState?
     @Published var authURL: AuthURLResult?
+    @Published var authURLMachine: Machine?
     @Published var pwaInfo: PwaInfo?
     @Published var setupOutcome: SetupOutcome?
     @Published var errorMessage: String?
@@ -24,6 +25,7 @@ final class AppState: ObservableObject {
     let configPath: String?
     var onNeedsWindow: (() -> Void)?
 
+    private var authURLInFlight = false
     private var pollTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -54,6 +56,14 @@ final class AppState: ObservableObject {
 
     var localMachine: Machine? {
         config.machines.first { $0.kind == .local }
+    }
+
+    /// The machine shown in the main window; falls back to the local one.
+    var selectedMachine: Machine? {
+        if let id = selectedId, let found = machines.first(where: { $0.id == id }) {
+            return found
+        }
+        return localMachine
     }
 
     func machine(id: String) -> Machine? {
@@ -297,21 +307,19 @@ final class AppState: ObservableObject {
     // MARK: Auth URL
 
     func prepareAuthURL(for machine: Machine? = nil) async {
-        guard let target = machine ?? localMachine else {
-            errorMessage = "ローカルの DSH が見つかりません"
+        guard let target = machine ?? selectedMachine else {
+            errorMessage = "DSH のマシンが見つかりません"
             return
         }
-        guard target.isLocal else {
-            authURL = AuthURLResult(
-                ok: false,
-                message: "認証 URL はローカルの DSH でのみ発行できます（v0.1）"
-            )
-            return
-        }
+        guard !authURLInFlight else { return }
         if let busyLabel = busy[target.id]?.label {
             errorMessage = "\(busyLabel)のため発行できません"
             return
         }
+
+        authURLInFlight = true
+        authURLMachine = target
+        defer { authURLInFlight = false }
         authURL = await AuthURL.issue(for: target)
         if let result = authURL {
             Log.write("auth-url \(target.id) ok=\(result.ok) message=\(result.message)")

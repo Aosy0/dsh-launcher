@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -12,6 +13,7 @@ enum CLI {
         var install = false
         var open = false
         var copy = false
+        var tunnel = false
         var check = false
         var config: String?
         var lines = 50
@@ -37,6 +39,7 @@ enum CLI {
             case "--install": options.install = true
             case "--open": options.open = true
             case "--copy": options.copy = true
+            case "--tunnel": options.tunnel = true
             case "--check": options.check = true
             case "-h", "--help":
                 printHelp()
@@ -426,6 +429,12 @@ enum CLI {
     }
 
     private static func authURL(machine: Machine, options: Options) async -> Int32 {
+        let remote = !machine.isLocal
+        if remote && !options.tunnel {
+            fail("リモートの認証 URL は --tunnel を付けて発行してください（URL を使う間トンネルを維持します）。")
+            return 1
+        }
+
         let result = await AuthURL.issue(for: machine)
         if result.ok {
             if options.copy, let url = result.url {
@@ -450,7 +459,46 @@ enum CLI {
         } else {
             fail(result.message)
         }
-        return result.ok ? 0 : 1
+
+        guard result.ok else {
+            if remote { SshTunnels.dispose(machine.id) }
+            return 1
+        }
+        return remote ? holdTunnel(machine: machine) : 0
+    }
+
+    /// Keep the SSH forward alive so the printed loopback URL stays usable, like the
+    /// Windows CLI's --tunnel mode.
+    private static func holdTunnel(machine: Machine) -> Int32 {
+        FileHandle.standardError.write(
+            Data("dshl: SSH トンネルを維持しています。Ctrl+C で終了します。\n".utf8)
+        )
+
+        let stop = DispatchSemaphore(value: 0)
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let queue = DispatchQueue.global(qos: .utility)
+        var sources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler { stop.signal() }
+            source.resume()
+            sources.append(source)
+        }
+        defer {
+            for source in sources { source.cancel() }
+        }
+
+        while true {
+            if stop.wait(timeout: .now() + 0.5) == .success { break }
+            if !SshTunnels.isAlive(machine.id) {
+                SshTunnels.dispose(machine.id)
+                fail("SSH トンネルが切れました。")
+                return 1
+            }
+        }
+        SshTunnels.dispose(machine.id)
+        return 0
     }
 
     // MARK: Snapshot (development aid)
@@ -539,8 +587,9 @@ enum CLI {
                                         open the URL in the default browser
           dshl pwa [--open] [--dry-run] [--json]
                                         this Mac's DSH as an installed web app
-          dshl auth-url [machine] [--copy] [--open] [--json]
+          dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
                                         issue the ?token= URL for a new browser
+                                        remote needs --tunnel; it stays until Ctrl+C
           dshl gui [--config <path>]    open the launcher window
           --config <path>               use a different hosts.json
 

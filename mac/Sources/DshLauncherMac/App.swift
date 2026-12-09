@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         Log.write("terminate")
+        SshTunnels.disposeAll()
         state.stopPolling()
     }
 
@@ -162,6 +163,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         open.isEnabled = busy == nil
         submenu.addItem(open)
 
+        let auth = menuItem("認証 URL…", #selector(issueAuthURLForMachine), key: "", machine: machine)
+        auth.isEnabled = busy == nil
+        submenu.addItem(auth)
+
         if status.state == .running {
             let restart = menuItem("再起動…", #selector(restartMachine), key: "", machine: machine)
             restart.isEnabled = busy == nil
@@ -254,6 +259,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func issueAuthURL() {
         Task { @MainActor in
             await state.prepareAuthURL()
+            showWindow()
+        }
+    }
+
+    @objc private func issueAuthURLForMachine(_ sender: NSMenuItem) {
+        guard let machine = machine(from: sender) else { return }
+        state.selectedId = machine.id
+        Task { @MainActor in
+            await state.prepareAuthURL(for: machine)
             showWindow()
         }
     }

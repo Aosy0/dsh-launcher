@@ -48,7 +48,7 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   同じネットワーク上のほかの端末から開ける。どちらも無ければ `127.0.0.1:<local>` の**この PC 用**で、
   ランチャー（または `--tunnel` の CLI）の実行中だけ有効。
   UI はボトムバー「認証 URL」（選択中のマシン）・行メニュー・トレイ、CLI は
-  `dshl auth-url [--tunnel] [--copy] [--open] [--json]`。macOS 版（`AuthURL.swift`）はローカルのみ。
+  `dshl auth-url [--tunnel] [--copy] [--open] [--json]`。macOS 版も同じ（`AuthURL.swift` / `Tunnel.swift`）。
 - **アプリ内更新**: `Update.cs`。`releases/latest` を確認し、実行中の exe と同じ種類のアセットを
   SHA256 検証してから、非表示 PowerShell ヘルパーで exe を差し替えて再起動する（インストーラは呼ばない）。
   UI はステータスバーの「v<ver> に更新」とトレイ通知、CLI は `dshl update [--check]`。
@@ -90,8 +90,11 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   子孫を終了 → plist 削除。Windows の Task Scheduler + wscript に相当する。
   **`dsh web` を直接バックグラウンド起動しない**（SSH セッション終了で落ちる）。
 - 起動ログは `~/Library/Application Support/DshLauncher/logs/<id>.log`。認証 URL はこのログの
-  `dsh web:` 行だけを根拠にし、**3xx + `Set-Cookie: dsh-auth-…`** で検証する。検証クライアントは
+  `dsh web:` 行だけを根拠にし、リモートは SSH 越しの `~/.dsh/dshl/*.log`・`~/.dsh/logs/*.log`
+  （Windows は `dsh-<port>.log`）を同じように読む。**3xx + `Set-Cookie: dsh-auth-…`** で検証する。検証クライアントは
   Cookie を保持せずリダイレクトも追わない（古いトークンの誤判定を防ぐ）。トークンは保存しない。
+  リモートは `Tunnel.swift` の SSH 転送越しに検証し、GUI は自動、CLI は `--tunnel` で Ctrl+C まで
+  維持する。表示 URL は `hosts.json` の `url` → ログの非ループバック URL → 転送 URL の順。
 - PWA は `~/Applications` の `Chrome Apps.localized` などの `.app` の Info.plist
   （`CrAppModeShortcutID` / `CrAppModeShortcutURL`）で検出して `open -a`。ブラウザ内部 DB は読まない。
   PWA の初回認証（Cookie 再生成）は未実装。

@@ -230,7 +230,7 @@ struct MainView: View {
 
     private func issueAuthURL() {
         Task { @MainActor in
-            await state.prepareAuthURL(for: state.localMachine)
+            await state.prepareAuthURL(for: selectedMachine)
         }
     }
 
@@ -306,6 +306,7 @@ struct MainView: View {
             state.renameTarget = nil
         case .authURL:
             state.authURL = nil
+            state.authURLMachine = nil
         case .pwa:
             state.pwaInfo = nil
         case .error:

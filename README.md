@@ -30,7 +30,7 @@ README 内に併記しています。
 | リモート操作 | SSH＋`agent.sh` / `agent.ps1` | 同左（`agent.sh` は macOS の `nohup` / `lsof` 対応） |
 | PWA 検出 | 各ブラウザの `Web Applications\_crx_<id>` | `~/Applications/*.localized/*.app` の Info.plist |
 | PWA 初回認証 | 署名クッキーを自動生成して設定 | 未対応（認証 URL で対応） |
-| 認証 URL | 起動ログの `?token=` を検証して発行（リモートは公開 URL を優先、SSH 転送越しに検証） | 同左（起動直後は最大 10 秒待つ。ローカルのみ） |
+| 認証 URL | 起動ログの `?token=` を検証して発行（リモートは公開 URL を優先、SSH 転送越しに検証） | 同左（起動直後は最大 10 秒待つ。GUI は転送を自動、CLI は `--tunnel`） |
 | アプリ内更新 | あり（GitHub Releases） | なし（ビルドし直し） |
 | 配布 | 自己完結 exe / `install.ps1` | `.app` zip / `install.sh`（ad-hoc 署名） |
 | CLI | `dshl.exe`（GUI と同一） | `dshl`（`.app` 内バイナリのラッパー） |
@@ -201,7 +201,8 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
   この PC のブラウザ専用になる（ランチャーまたは `--tunnel` の CLI の実行中だけ有効）。
 - トークンは認証情報そのもの。ランチャーはファイルに保存せず、画面・クリップボード・CLI の
   stdout / JSON に出すだけ。dsh を再起動すると URL は変わる。
-- 起動直後のログ行を Windows は 2.5 秒、macOS は 10 秒待つ。**macOS 版はローカルのみ**（リモート転送は未対応）。
+- 起動直後のログ行を Windows は 2.5 秒、macOS は 10 秒待つ。macOS 版もリモートに対応し、
+  GUI は転送を自動で作り、CLI は `--tunnel` で Ctrl+C まで維持する。
 
 ### PWA（Web アプリ）を開く
 
@@ -291,7 +292,7 @@ dshl --version
 | ログ表示（ローカルはファイル、リモートは tail） | ✅ 実装 | ✅ 実装 |
 | マシン追加（SSH エイリアス・ポート・プロファイル） | ✅ 実装 | ✅ 実装 |
 | PWA を開く（Web アプリ検出・起動） | ✅ 実機確認（初回認証も自動） | ✅ 検出・起動（初回認証の自動化は未対応） |
-| 新しいブラウザの認証 URL（`?token=` 付き）の発行 | ✅ 実機確認（リモートは Tailscale URL / SSH 転送） | ✅ 実機確認（ローカルのみ） |
+| 新しいブラウザの認証 URL（`?token=` 付き）の発行 | ✅ 実機確認（リモートは Tailscale URL / SSH 転送） | ✅ 実機確認（リモートは Tailscale URL / SSH 転送） |
 | アプリ内更新（通知 → ダウンロード → 置き換え → 再起動） | ✅ 実装・実機確認 | — |
 | DSH 本体の更新（npm の dist-tags から最新を確認 → 停止 → インストール → 起動） | ✅ 実装（ラボで GUI/CLI 確認） | — |
 | プラグインの更新（プロファイルの一覧・最新確認・選択して適用 → 再起動） | ✅ 実装（GUI/CLI 確認） | — |

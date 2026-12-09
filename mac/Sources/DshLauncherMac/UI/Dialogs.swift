@@ -451,15 +451,42 @@ struct AuthURLDialog: View {
     @ObservedObject var state: AppState
     let dismiss: () -> Void
 
+    private var machine: Machine? {
+        state.authURLMachine ?? state.localMachine
+    }
+
+    private var machineName: String {
+        machine?.displayName ?? "この PC"
+    }
+
+    private var isRemote: Bool {
+        machine?.isLocal == false
+    }
+
+    private var hasExternal: Bool {
+        guard let value = state.authURL?.externalUrl else { return false }
+        return !value.isEmpty
+    }
+
     var body: some View {
         if let result = state.authURL {
             if result.ok {
                 DialogShell(
                     title: "新しいブラウザの認証 URL",
-                    subtitle: "\(state.localMachine?.displayName ?? "この PC") の DSH に、新しいブラウザを認証します。URL を開くとそのブラウザは認証され、以降は通常の URL で使えます。",
+                    subtitle: "\(machineName) の DSH に、新しいブラウザを認証します。URL を開くとそのブラウザは認証され、以降は通常の URL で使えます。",
                     width: 480
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
+                        if isRemote {
+                            Text(
+                                hasExternal
+                                    ? "上段の URL は同じネットワーク（Tailscale など）上のほかの端末から開けます。下段はこの PC 用で、DSH Launcher の実行中だけ使えます。"
+                                    : "この URL は SSH トンネル経由で、DSH Launcher の実行中だけ開けます。"
+                            )
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
                         if !primaryURL(result).isEmpty {
                             urlBlock(label: "認証 URL", url: primaryURL(result))
                         }
@@ -483,7 +510,11 @@ struct AuthURLDialog: View {
                     }
                 } footer: {
                     HStack(spacing: 8) {
-                        if let pid = result.pid {
+                        if isRemote {
+                            Text("SSH トンネル")
+                                .font(Theme.mono(10.5))
+                                .foregroundStyle(Theme.secondary)
+                        } else if let pid = result.pid {
                             Text("PID \(pid)")
                                 .font(Theme.mono(10.5))
                                 .foregroundStyle(Theme.secondary)

@@ -338,7 +338,8 @@ cd mac
 | `AgentScripts.swift` | `agent.sh` / `agent.ps1`（raw string） |
 | `RemoteSetup.swift` | Node 24.9+ / dsh のセットアップ |
 | `DshResolver.swift` | nvm / npm-global / Homebrew / ポータブル Node の解決 |
-| `AuthURL.swift` | `dsh web:` ログの token 検証と URL 発行 |
+| `AuthURL.swift` | ローカル / リモートの `dsh web:` ログ token 検証と URL 発行 |
+| `Tunnel.swift` | リモート認証 URL 用の SSH 転送（13080 から、GUI 終了時に破棄） |
 | `BrowserApp.swift` | `~/Applications/*.localized` の Web アプリ検出・起動 |
 | `UI/` | Theme / Components / MainView / Dialogs |
 
@@ -389,6 +390,9 @@ dshl stop lab --config /tmp/dshl-lab.json --json      # ポートが閉じ、pli
 - リモート: `ssh minipc`（Linux）と `ssh cps`（Windows）が Mac から通る。
   `dshl status` / `logs` / `setup` / `start` / `stop` を確認済み。minipc の HTTP は
   SSH 越しに `curl http://127.0.0.1:3080/` で 401。
+- 認証 URL: ローカルはラボで `dshl auth-url --config /tmp/dshl-lab.json --json`。リモートは
+  `dshl auth-url minipc --tunnel --json` が `ok` / `url` / `localUrl` / `externalUrl` を返し、
+  `localUrl` への `curl --max-redirs 0` が 303 + `Set-Cookie: dsh-auth-…`。Ctrl+C で転送が閉じる。
 - PWA 検出: `~/Applications/Chrome Apps.localized/<name>.app/Contents/Info.plist` に
   `CrAppModeShortcutID` / `CrAppModeShortcutURL` を持つ偽アプリを作り、
   `dshl pwa --json` が検出することを確認（確認後は削除）。
