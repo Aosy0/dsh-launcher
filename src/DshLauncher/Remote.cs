@@ -436,9 +436,11 @@ internal static class Remote
             if (exit != 0 || stdout.Length == 0) return Array.Empty<string>();
             return stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
         }
+        // ~/.dsh/logs also belongs here: a DSH started by the machine's own boot script
+        // (run-web.sh and the like) keeps its one-time token there, not in the helper log.
         var posix = await Ssh.RunAsync(alias,
-            "for f in \"$HOME/.dsh/dshl/dsh.log\" \"$HOME/Library/Application Support/DshLauncher/logs/\"*.log; do " +
-            "[ -f \"$f\" ] && tail -n " + lines + " \"$f\" | grep 'dsh web:'; done; true", 60);
+            "find \"$HOME/.dsh/dshl\" \"$HOME/.dsh/logs\" \"$HOME/Library/Application Support/DshLauncher/logs\" " +
+            "-maxdepth 1 -name '*.log' -exec grep -h 'dsh web:' {} + 2>/dev/null; true", 60);
         return posix.Stdout.Length == 0
             ? Array.Empty<string>()
             : posix.Stdout.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);

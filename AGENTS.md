@@ -38,7 +38,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   署名クッキー（`dsh-auth-*`）を生成し、非表示のアプリウィンドウ＋一時ローカルページでブラウザに設定して開き直す。
   認証状態は `%APPDATA%\DshLauncher\pwa-auth.json` とウィンドウタイトルで判断する。対象は `127.0.0.1` の PWA のみ。
 - **新しいブラウザの認証 URL**: `AuthUrl.cs`（リモートは `Tunnel.cs`）。起動ログ（ローカルは
-  `%APPDATA%\DshLauncher\logs\<id>.log`、リモートは `~/.dsh/dshl/dsh.log` / Windows は `dsh-<port>.log`、
+  `%APPDATA%\DshLauncher\logs\<id>.log`、リモートは `~/.dsh/dshl/dsh.log` と `~/.dsh/logs/*.log`
+  （マシン自身の起動スクリプトが `dsh web` を回している場合）/ Windows は `dsh-<port>.log`、
   `>>` 追記で実行中も読める）の `dsh web: …?token=…` を新しい順に拾い、稼働中のサーバーが
   **3xx（`Set-Cookie: dsh-auth-…` 付き）を返すものだけ**を発行する（再起動前の古い行は 401 で捨てる）。
   検証クライアントは Cookie を保持しない（保持すると古いトークンでも 303 になる）。トークンは保存しない。
