@@ -95,9 +95,14 @@ internal static class Recovery
         return builder.ToString();
     }
 
-    /// <summary>Runnable parser check: `dshl --selftest`.</summary>
+    /// <summary>Runnable checks (crash parser, auth URL selection): `dshl --selftest`.</summary>
     public static bool SelfTest()
     {
+        // Auth URL selection: loopback is never offered as external, and the configured URL wins.
+        if (AuthUrls.ExternalOf(null, new Uri("http://127.0.0.1:3080/?token=x")) is not null) return false;
+        if (AuthUrls.ExternalOf(null, new Uri("https://minipc.example:10443/?token=x"))?.Authority != "minipc.example:10443") return false;
+        if (AuthUrls.ExternalOf("https://public.example/", new Uri("http://127.0.0.1:3080/"))?.Host != "public.example") return false;
+
         var crash = new[]
         {
             "dsh: fatal uncaught exception: ReferenceError: hasDesktopPet is not defined",
@@ -107,6 +112,7 @@ internal static class Recovery
         if (FindCrashingPackage(new[] { "dsh: started on 3080" }) is not null) return false;
         if (FindCrashingPackage(new[]
             {
+                "dsh: fatal uncaught exception: ReferenceError: x is not defined",
                 "    at file:///C:/x/node_modules/.pnpm/dsh-pet@0.4.9/node_modules/dsh-pet/lib/index.js:1:1",
             }) != "dsh-pet") return false;
 

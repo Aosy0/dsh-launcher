@@ -39,8 +39,10 @@ internal sealed class AuthUrlInfo
 /// URL (this PC) and on the configured public URL (another device).
 ///
 /// A remote DSH binds its own loopback, so the token is checked through an SSH forward on this PC.
-/// The issued URL is therefore a loopback URL that only works while the launcher keeps the forward
-/// open; it is not an address another device can open.
+/// The address the server printed (Tailscale Serve, --public-url, ...) is preferred when it is not
+/// loopback: the token does not depend on the authority, so another device on that network can open
+/// it. The forward URL is offered alongside for this PC and is the only one when no public address
+/// exists; it works only while the launcher keeps the forward open.
 /// </summary>
 internal static class AuthUrls
 {
@@ -74,7 +76,7 @@ internal static class AuthUrls
                 var token = TokenOf(candidate);
                 if (token is null) continue;
                 if (!await IsLiveAsync(machine, token)) continue;
-                return Build(machine, candidate, token, pid.Value);
+                return Build(machine, candidate, token, $"http://127.0.0.1:{machine.Port}/", pid.Value);
             }
 
             if (DateTime.UtcNow >= deadline) break;
@@ -89,7 +91,8 @@ internal static class AuthUrls
     /// <summary>
     /// Issues the URL for a remote DSH: read its startup log over SSH, then check the token through
     /// a loopback forward. The forward keeps the remote server's own loopback authority, so the
-    /// remote configuration does not need a public URL or a trusted host.
+    /// token can be validated without a public URL or a trusted host; a public address the server
+    /// printed is returned as the main URL, with the forward URL as the local alternative.
     /// </summary>
     private static async Task<AuthUrlInfo> IssueRemoteAsync(Machine machine)
     {
@@ -122,17 +125,7 @@ internal static class AuthUrls
             var token = TokenOf(candidate);
             if (token is null) continue;
             var probe = await ProbeAsync(baseUrl, token);
-            if (probe == Probe.Live)
-            {
-                var url = WithToken(baseUrl, token);
-                return new AuthUrlInfo
-                {
-                    Ok = true,
-                    Url = url,
-                    LocalUrl = url,
-                    Token = token,
-                };
-            }
+            if (probe == Probe.Live) return Build(machine, candidate, token, baseUrl, null);
             if (probe == Probe.Unauthorized) sawRejection = true;
         }
 
@@ -245,19 +238,10 @@ internal static class AuthUrls
         return cookies.Any(cookie => cookie.StartsWith("dsh-auth-", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static AuthUrlInfo Build(Machine machine, Uri printed, string token, int pid)
+    private static AuthUrlInfo Build(Machine machine, Uri printed, string token, string localBase, int? pid)
     {
-        var localUrl = WithToken($"http://127.0.0.1:{machine.Port}/", token);
-
-        Uri? external = null;
-        if (!string.IsNullOrWhiteSpace(machine.Url) &&
-            Uri.TryCreate(machine.Url.Trim(), UriKind.Absolute, out var configured) &&
-            IsWeb(configured))
-        {
-            external = configured;
-        }
-        if (external is null && IsWeb(printed) && !IsLoopback(printed)) external = printed;
-
+        var localUrl = WithToken(localBase, token);
+        var external = ExternalOf(machine.Url, printed);
         var externalUrl = external is null ? null : WithToken(external.AbsoluteUri, token);
         return new AuthUrlInfo
         {
@@ -268,6 +252,21 @@ internal static class AuthUrls
             Token = token,
             Pid = pid,
         };
+    }
+
+    /// <summary>
+    /// The address another device can use: the URL configured for the machine, else a non-loopback
+    /// URL the server printed at startup. A loopback address is never offered as external.
+    /// </summary>
+    internal static Uri? ExternalOf(string? configuredUrl, Uri printed)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredUrl) &&
+            Uri.TryCreate(configuredUrl.Trim(), UriKind.Absolute, out var configured) &&
+            IsWeb(configured))
+        {
+            return configured;
+        }
+        return IsWeb(printed) && !IsLoopback(printed) ? printed : null;
     }
 
     // ---------------------------------------------------------------- helpers

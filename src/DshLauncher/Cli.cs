@@ -881,8 +881,8 @@ usage:
                                 info, or --open to launch it (--dry-run prints the command line)
   dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
                                 issue the ?token= URL that authenticates a new browser
-                                (this PC's DSH; remote machines need --tunnel, which keeps
-                                the SSH forward open until Ctrl+C)
+                                (remote machines need --tunnel; a printed public URL is
+                                preferred, and the SSH forward stays open until Ctrl+C)
   dshl gui                      open the launcher window
   dshl update [--check] [--dry-run] [--json]
                                 check GitHub Releases and update this exe in place

@@ -140,8 +140,12 @@ internal sealed class AuthUrlWindow : DialogBase
         stack.Children.Add(UiKit.Text("新しいブラウザの認証 URL", 13.5, Theme.Text, FontWeights.Medium));
 
         var remote = machine.Kind == MachineKind.Ssh;
+        var hasExternal = info.ExternalUrl is not null && info.LocalUrl is not null &&
+            !info.ExternalUrl.Equals(info.LocalUrl, StringComparison.OrdinalIgnoreCase);
         var bodyText = remote
-            ? $"{machine.DisplayName} の DSH に新しいブラウザを認証します。この URL は SSH トンネル経由で、DSH Launcher の実行中だけ開けます。"
+            ? hasExternal
+                ? $"{machine.DisplayName} の DSH に新しいブラウザを認証します。上段の URL は同じネットワーク（Tailscale など）上のほかの端末から開けます。下段はこの PC 用で、DSH Launcher の実行中だけ使えます。"
+                : $"{machine.DisplayName} の DSH に新しいブラウザを認証します。この URL は SSH トンネル経由で、DSH Launcher の実行中だけ開けます。"
             : $"{machine.DisplayName} の DSH に新しいブラウザを認証します。この URL を開くとそのブラウザが認証され、以降は通常の URL で使えます。URL は DSH の起動中にだけ発行でき、再起動すると変わります。";
         var body = UiKit.Selectable(bodyText, 12, Theme.Secondary);
         body.Margin = new Thickness(0, 7, 0, 0);
@@ -149,10 +153,9 @@ internal sealed class AuthUrlWindow : DialogBase
 
         var url = info.Url!;
         stack.Children.Add(UrlRow("認証 URL", url));
-        if (info.ExternalUrl is not null && info.LocalUrl is not null &&
-            !info.ExternalUrl.Equals(info.LocalUrl, StringComparison.OrdinalIgnoreCase))
+        if (hasExternal)
         {
-            stack.Children.Add(UrlRow("この PC のブラウザ用", info.LocalUrl));
+            stack.Children.Add(UrlRow("この PC のブラウザ用", info.LocalUrl!));
         }
 
         var note = UiKit.Text("URL には認証情報が含まれます。必要な相手にだけ渡してください。", 10.5, Theme.Muted);
