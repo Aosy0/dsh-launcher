@@ -52,7 +52,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   （`AuthURL.swift` / `SshTunnel.swift`。リモートは SSH 転送、GUI は発行後も転送を保持）。
 - **アプリ内更新**: `Update.cs`。`releases/latest` を確認し、実行中の exe と同じ種類のアセットを
   SHA256 検証してから、非表示 PowerShell ヘルパーで exe を差し替えて再起動する（インストーラは呼ばない）。
-  UI はステータスバーの「v<ver> に更新」とトレイ通知、CLI は `dshl update [--check]`。
+  UI はステータスバーの「v<ver> に更新」とトレイ通知、CLI は
+  `dshl update [--check] [--yes] [--dry-run] [--json]`。
   更新先に書き込めない/別インスタンスが起動中なら実行しない。
   macOS は `mac/Sources/DshLauncherMac/Update.swift`。同じ `releases/latest` / `SHA256SUMS.txt` を
   検証し、`.app` を `ditto` で差し替える一時シェルヘルパーを `nohup` で起動して再起動する。
@@ -62,7 +63,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   `node_modules\@deepseek-ai\dsh\package.json` の版と比べる（読めない時だけ `dsh --version`）。
   チャネル名は UI に併記する（`0.2.2-rc.3（next）`）。
   新しければローカル行に「更新」バッジ、選択行の詳細に「DSH を更新」ボタン、ステータスバーに
-  `DSH <ver> に更新`、トレイに更新項目、CLI は `dshl dsh-update [--check] [--dry-run] [--json]`。
+  `DSH <ver> に更新`、トレイに更新項目、CLI は
+  `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`。
   更新は**停止 → `npm install -g @deepseek-ai/dsh@<確認した版>`（版を固定）→ 検証 → 起動**
   （稼働していなかったら起動しない。失敗時は元の版で起動し直す）。確認は起動直後と6時間ごと。
   **ローカル専用**（リモートは `setup --install`）。macOS は `DshUpdate.swift`（npm は
