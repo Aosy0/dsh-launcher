@@ -746,7 +746,7 @@ enum CLI {
           dshl dsh-update [--check] [--yes] [--dry-run] [--json]
                                         update DSH itself via npm
           dshl plugins [machine] [--update [--yes]] [--json]
-                                        show or update profile plugins (local only)
+                                        show or update this Mac's profile plugins
           dshl gui [--config <path>]    open the launcher window
           --config <path>               use a different hosts.json
 

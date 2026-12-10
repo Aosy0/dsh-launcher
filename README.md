@@ -264,17 +264,20 @@ dshl remove <machine>
 dshl open [machine] [--dry-run]
 dshl pwa [--open] [--dry-run] [--json]
 dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
+dshl update [--check] [--yes] [--dry-run] [--json]
 dshl dsh-update [--check] [--dry-run] [--json]
 dshl plugins [machine] [--update [--yes]] [--json]
 dshl gui
 dshl --version
 ```
 
-- `dshl update [--check] [--dry-run] [--json]`（アプリ内更新。Windows / macOS）。
+- `dshl update [--check] [--yes] [--dry-run] [--json]`（アプリ内更新。Windows / macOS）。
+  `--yes` が無いとインストールせず、計画を出すだけで終わる。
 - `dshl dsh-update [--check] [--dry-run] [--json]`（DSH 本体の更新。`--check` は確認だけ、
   `--dry-run` は実行内容の表示）。更新の必要がなければ終了コード `2`。
 - `dshl plugins [machine] [--update [--yes]] [--json]`（プラグインの一覧と更新。Windows / macOS）。
   `--update` は `--yes` が無いと計画を出すだけで終わる。更新が無ければ終了コード `2`。
+  macOS はローカルのみ（CLI でリモートを指定すると未対応のエラー）。
 - macOS の開発用: `dshl snapshot <out.png>`（一覧をオフスクリーン描画。SSH から `screencapture` が
   使えない環境の確認用。ユーザー向け機能ではない）。
 - `--config <path>` で別の `hosts.json` を使える（ラボ検証用）。
@@ -384,6 +387,7 @@ macOS 版は v0.1.16 が初版です。以下はプラットフォームごと�
   起動ログの token を検証する。URL はランチャー実行中だけ有効。
 - **PWA の初回認証**。`$DSH_HOME/.credentials.yaml` の browser-session secret から署名クッキーを
   作り、一時ローカルページをブラウザで開いて設定してから PWA を開く。認証ページのタブは閉じてよい。
+  PWA が 401 のときは、ボトムバーの「PWA を開く」を右クリック →「PWA を認証し直す」。
 
 実機ビルド・認証（アドホック署名）は次のリリース時に確認する。公証は未対応。
 
