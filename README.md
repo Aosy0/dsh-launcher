@@ -74,6 +74,7 @@ macOS 13 以降。Xcode Command Line Tools（`swift` / `sips` / `iconutil` / `co
 cd mac
 ./build.sh          # dist/DSH Launcher.app / dist/dshl / dist/DSHLauncher-<version>-mac-<arch>.zip
 ./install.sh        # ~/Applications/DSH Launcher.app と ~/.local/bin/dshl
+./check.sh          # ビルドして .app / CLI / csproj のバージョン一致を確認
 ```
 
 - アプリは `~/Applications`、CLI は `~/.local/bin` に置く。`/Applications` も sudo も使わない。

@@ -306,6 +306,7 @@ Windows 版と同じ機能を SwiftUI + AppKit で実装したもの。設計は
 cd mac
 ./build.sh              # dist/DSH Launcher.app / dist/dshl / dist/DSHLauncher-<version>-mac-<arch>.zip
 ./install.sh            # ~/Applications と ~/.local/bin/dshl に配置
+./check.sh              # ビルド + .app / CLI / csproj のバージョン一致確認
 ./uninstall.sh [--purge]
 ```
 
