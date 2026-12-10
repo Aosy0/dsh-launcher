@@ -148,7 +148,10 @@ enum Updater {
         guard FileManager.default.isWritableFile(atPath: parent) else {
             return (false, "更新先に書き込めません: \(parent)")
         }
-        if NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.bundleIdentifier).count > 1 {
+        let others = NSRunningApplication
+            .runningApplications(withBundleIdentifier: AppInfo.bundleIdentifier)
+            .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+        if !others.isEmpty {
             return (false, "別の DSH Launcher が起動中です。終了してから再試行してください。")
         }
 
