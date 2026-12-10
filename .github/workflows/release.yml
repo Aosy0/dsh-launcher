@@ -1,8 +1,9 @@
 name: release
 
-# Builds the Windows executables and publishes them to GitHub Releases.
-# Push a tag that matches <Version> in src/DshLauncher/DshLauncher.csproj:
-#   git tag v0.1.11 && git push origin v0.1.11
+# Builds the Windows executables and the macOS app, then publishes them to
+# GitHub Releases. Push a tag that matches <Version> in
+# src/DshLauncher/DshLauncher.csproj:
+#   git tag v0.1.24 && git push origin v0.1.24
 on:
   push:
     tags:
@@ -12,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -53,7 +54,7 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o out/full
 
-      - name: Collect release assets
+      - name: Collect Windows assets
         shell: pwsh
         run: |
           $version = $env:VERSION
@@ -61,37 +62,98 @@ jobs:
           Copy-Item out/full/dshl.exe "assets/dshl-$version-win-x64.exe"
           Copy-Item out/portable/dshl.exe "assets/dshl-$version-win-x64-framework-dependent.exe"
           Copy-Item install.ps1 assets/install.ps1
-
-          $sums = Get-ChildItem assets -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name |
-            ForEach-Object {
-              "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-            }
-          $sums | Set-Content assets/SHA256SUMS.txt -Encoding ascii
-
           Get-ChildItem assets | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } | Format-Table -AutoSize
 
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: assets/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check tag matches project version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' src/DshLauncher/DshLauncher.csproj | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$version" ] || [ "$tag" != "v$version" ]; then
+            echo "tag $tag does not match <Version>$version</Version>" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build macOS app
+        working-directory: mac
+        run: ./build.sh
+
+      - name: Verify bundle version
+        shell: bash
+        run: |
+          app="mac/dist/DSH Launcher.app"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$version" != "$VERSION" ]; then
+            echo "bundle version $version != $VERSION" >&2
+            exit 1
+          fi
+          ls -lh mac/dist
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: mac/dist/DSHLauncher-*-mac-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: assets
+
+      - name: Download macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: assets
+
+      - name: Create checksums
+        shell: bash
+        run: |
+          cd assets
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | sort \
+            | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem assets -File | Select-Object -ExpandProperty FullName
-          gh release create "${{ github.ref_name }}" @files `
-            --title "${{ github.ref_name }}" `
+          gh release create "${{ github.ref_name }}" assets/* \
+            --title "${{ github.ref_name }}" \
             --generate-notes
 
       - name: Prepend unofficial-tool header
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $header = Get-Content .github/release-header.md -Raw
-          $generated = gh release view $tag --json body --jq '.body'
-          $body = $header + "`n`n" + $generated
-          $body | Set-Content -Path release-body.md -Encoding utf8
-          gh release edit $tag --notes-file release-body.md
-
-
+          tag="${{ github.ref_name }}"
+          header="$(cat .github/release-header.md)"
+          generated="$(gh release view "$tag" --json body --jq '.body')"
+          printf '%s\n\n%s\n' "$header" "$generated" > release-body.md
+          gh release edit "$tag" --notes-file release-body.md

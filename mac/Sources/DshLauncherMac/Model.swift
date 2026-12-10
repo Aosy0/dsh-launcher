@@ -299,6 +299,9 @@ struct AuthURLResult: Sendable {
     var externalUrl: String?
     var pid: Int?
     var message: String
+    /// True when the URL points at this PC's SSH forward for a remote DSH. It is
+    /// only reachable while the launcher (or `dshl auth-url --tunnel`) is running.
+    var viaTunnel: Bool = false
 }
 
 struct PwaInfo: Sendable {

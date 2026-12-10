@@ -186,7 +186,8 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
     - npm は `%ProgramFiles%\nodejs\npm.cmd` → `%APPDATA%\npm\npm.cmd` → `where npm` の順で解決し、
       **cmd.exe の `/c` で引用符を二重にする**（`/d /c ""C:\Program Files\nodejs\npm.cmd" install -g …"`）。
       `ProcessStartInfo.ArgumentList` で `/c` に渡すと引用符が壊れる。
-    - リモートは対応しない（ホストごとに npm prefix が違う。`setup --install` が受け持つ）。macOS 版も未対応。
+    - リモートは対応しない（ホストごとに npm prefix が違う。`setup --install` が受け持つ）。
+      macOS は `DshUpdate.swift` で同じ流れ（npm は `DshResolver` が解決）。
     - Debug ビルドだけ `DSHL_DSH_LATEST`（最新版の差し替え）と `DSHL_DSH_NPM`（npm の差し替え）を読む。
       **リリースビルドには入らない**。実機確認はこの 2 つで行う。
 ## テスト手順（本番 3080 を触らない）
@@ -230,10 +231,12 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
      稼働中ポートに向けると 401 判定を再現できる
    - GUI はボトムバー「認証 URL」を `InvokePattern` で押し、ダイアログの URL・コピー・「ブラウザで開く」を確認
      （ダイアログは `PrintWindow(hwnd, hdc, 2)` で撮る）
-   - リモート: `dshl auth-url <machine> --tunnel` が URL を出し、`--json` なら `ok` と URL。
-     `curl.exe --max-redirs 0 "<url>"` が `303` + `Set-Cookie: dsh-auth-…`、トークン無しの
-     `http://127.0.0.1:<local>/` が `401` になることを確認する。転送の ssh を止めると
-     「SSH トンネルが切れました。」で exit 1 になり、ポートが閉じる
+    - リモート: `dshl auth-url <machine> --tunnel` が URL を出し、`--json` なら `ok` と URL。
+      `curl.exe --max-redirs 0 "<url>"` が `303` + `Set-Cookie: dsh-auth-…`、トークン無しの
+      `http://127.0.0.1:<local>/` が `401` になることを確認する。転送の ssh を止めると
+      「SSH トンネルが切れました。」で exit 1 になり、ポートが閉じる
+    - macOS: 同じ確認を `dshl auth-url <machine> --tunnel --json` と `curl --max-redirs 0` で行う。
+      GUI の「認証 URL」は選択中のマシンに追従し、リモートなら発行後も `ssh -N -L` を保持する。
    - DSH のツール実行から GUI/exe を起動すると **Low 整合性**になり、ssh-agent の名前付きパイプを
      開けず `Permission denied (publickey,password)` になることがある（ssh 単体は通る）。
      その場合は `dotnet src\DshLauncher\bin\Debug\net9.0-windows\dshl.dll <args>`（Medium）で CLI を検証する。
@@ -288,7 +291,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 - 9台以上での絞り込み欄の表示テスト（実装済みだが未検証）
 - GUI からのリモートセットアップ実行の実機確認（CLI では検証済み）
 - アプリ終了時にトレイを残すか終了するかの設定
-- macOS 版の DSH 本体更新（Windows 版のみ）
+- macOS 版のプラグイン更新のリモート対応（今はローカルのみ）
 - リモートマシンの DSH 本体更新（`setup` で導入し、更新は `setup --install` が受け持つ）
 
 ## macOS 版（mac/）
@@ -392,15 +395,24 @@ dshl stop lab --config /tmp/dshl-lab.json --json      # ポートが閉じ、pli
 - PWA 検出: `~/Applications/Chrome Apps.localized/<name>.app/Contents/Info.plist` に
   `CrAppModeShortcutID` / `CrAppModeShortcutURL` を持つ偽アプリを作り、
   `dshl pwa --json` が検出することを確認（確認後は削除）。
+- アプリ内更新: ローカルの Release を一時的に作り、`dshl update --check --json` の
+  `available` / `asset`、`dshl update --dry-run`、`dshl update --yes` の
+  差し替え→再起動→`--version` を確認する。検証後は元の `.app` に戻す。
+  検証は GitHub のテスト用 Release（prerelease）で行い、本番の latest を汚さない。
+- DSH 本体の更新: `dshl dsh-update --check --json`、`--dry-run`、`--yes` を
+  ラボの dsh で確認。npm は `DshResolver` が nvm / `~/.npm-global` から解決する。
+- プラグイン: `dshl plugins --json` の一覧、`dshl plugins --update --yes` の 1 件更新。
+  適用後は DSH を再起動して反映を確認する。
+- PWA 初回認証: `dshl pwa --open` で認証ページがブラウザに開き、PWA が 401 でなくなること。
+  認証ページのタブが残る（macOS の仕様）。
 - UI: `dshl snapshot /tmp/ui.png` でオフスクリーン描画。`design/mac-v1.png` はこの出力。
   実画面の確認は人手（SSH からは TCC で不可）。
 
 ### 配布
 
-- 現状は Mac 実機でビルドした `.app` / zip を `~/Applications` に置く運用。
-- GitHub Releases へ載せる場合は、Windows の `release.yml` とは別に macOS ランナーで
-  `mac/build.sh` を実行し、`DSHLauncher-mac-<arch>.zip` を添付する（未対応。必要になったら追加）。
-- 署名・公証は未対応。配布時は README の Gatekeeper 手順を添える。
-
-
-
+- `.github/workflows/release.yml` が `v*` タグ push で Windows と macOS の両方をビルドし、
+  1 つの GitHub Release に添付する。macOS は `macos-14` ランナーで `mac/build.sh` を実行し、
+  `DSHLauncher-<version>-mac-<arch>.zip` を `mac/dist` からアップロードする。
+- 自動更新は `releases/latest` の `SHA256SUMS.txt` と zip を使う。タグと csproj の
+  `<Version>` が一致しないとリリースジョブが失敗する。
+- 署名・公証は未対応（ad-hoc 署名）。配布時は README の Gatekeeper 手順を添える。

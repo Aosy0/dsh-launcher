@@ -456,7 +456,9 @@ struct AuthURLDialog: View {
             if result.ok {
                 DialogShell(
                     title: "新しいブラウザの認証 URL",
-                    subtitle: "\(state.localMachine?.displayName ?? "この PC") の DSH に、新しいブラウザを認証します。URL を開くとそのブラウザは認証され、以降は通常の URL で使えます。",
+                    subtitle: result.viaTunnel
+                        ? "選択中のリモート DSH に、新しいブラウザを認証します。URL はこの PC の SSH トンネル経由で、ランチャー（または dshl auth-url --tunnel）の実行中だけ有効です。"
+                        : "\(state.localMachine?.displayName ?? "この PC") の DSH に、新しいブラウザを認証します。URL を開くとそのブラウザは認証され、以降は通常の URL で使えます。",
                     width: 480
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -480,6 +482,12 @@ struct AuthURLDialog: View {
                             .foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 2)
+                        if result.viaTunnel {
+                            Text("この URL はこの PC のランチャーが SSH トンネルを維持している間だけ届きます。")
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 } footer: {
                     HStack(spacing: 8) {
@@ -680,5 +688,265 @@ struct ErrorDialog: View {
         } else {
             EmptyView()
         }
+    }
+}
+
+// MARK: - Updates
+
+@MainActor
+struct LauncherUpdateDialog: View {
+    @ObservedObject var state: AppState
+    let dismiss: () -> Void
+
+    var body: some View {
+        if let info = state.updatePrompt {
+            DialogShell(
+                title: "DSH Launcher を v\(info.targetVersion) に更新",
+                subtitle: "現在 v\(info.currentVersion)。更新後にアプリを再起動します。",
+                width: 500
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !info.notes.isEmpty {
+                        ScrollView {
+                            Text(info.notes)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 150)
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .fill(Theme.deep)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    if let name = info.assetName {
+                        Text("配布物: \(name)")
+                            .font(Theme.mono(10.5))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    if let progress = state.updateProgress {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(progress)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.attention)
+                        }
+                    }
+                    Text("実行中の DSH は停止しません。更新の適用時だけ DSH Launcher が再起動します。")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 8)
+                    SmallButton("後で", kind: .secondary) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    SmallButton(
+                        "更新して再起動",
+                        kind: .primary,
+                        symbol: "arrow.down.circle",
+                        enabled: !state.updateBusy
+                    ) {
+                        Task { @MainActor in await state.installLauncherUpdate() }
+                    }
+                }
+            }
+        } else {
+            EmptyView()
+        }
+    }
+}
+
+@MainActor
+struct DshUpdateDialog: View {
+    @ObservedObject var state: AppState
+    let dismiss: () -> Void
+
+    var body: some View {
+        if let info = state.dshPrompt {
+            DialogShell(
+                title: "DSH を \(info.targetVersion) に更新",
+                subtitle: "現在 \(info.currentVersion)（\(info.channel)）。npm でこの版に固定して更新します。",
+                width: 480
+            ) {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("npm install -g @deepseek-ai/dsh@\(info.targetVersion)")
+                        .font(Theme.mono(11))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .fill(Theme.deep)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                        )
+                    if let progress = state.updateProgress {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(progress)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.attention)
+                        }
+                    }
+                    Text("DSH が稼働中なら停止し、更新後に起動し直します。失敗した場合は元のバージョンで起動し直します。")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 8)
+                    SmallButton("後で", kind: .secondary) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    SmallButton(
+                        "更新",
+                        kind: .primary,
+                        symbol: "arrow.down.circle",
+                        enabled: !state.dshBusy
+                    ) {
+                        Task { @MainActor in await state.installDshUpdate() }
+                    }
+                }
+            }
+        } else {
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - Plugins
+
+@MainActor
+struct PluginsDialog: View {
+    @ObservedObject var state: AppState
+    let dismiss: () -> Void
+
+    private var outdatedCount: Int {
+        state.pluginReport?.packages.filter { $0.outdated && !$0.pinned }.count ?? 0
+    }
+
+    var body: some View {
+        if let report = state.pluginReport {
+            DialogShell(
+                title: "プラグイン",
+                subtitle: report.error == nil
+                    ? "\(report.profile) · 更新は DSH の互換性チェックを通して適用します。"
+                    : nil,
+                width: 540
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let error = report.error {
+                        Text(error)
+                            .font(Theme.body)
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if report.packages.isEmpty {
+                        Text("プラグインはありません。")
+                            .font(Theme.body)
+                            .foregroundStyle(Theme.secondary)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(report.packages) { entry in
+                                    pluginRow(entry)
+                                    Hairline()
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 300)
+                        .padding(.horizontal, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .fill(Theme.deep)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Metrics.buttonRadius)
+                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    if let progress = state.updateProgress, state.pluginsBusy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(progress)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.attention)
+                        }
+                    }
+                    Text("更新後は DSH を再起動すると反映されます。リンク・tgz・GitHub 指定は固定として最新確認しません。")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                HStack(spacing: 8) {
+                    if report.error == nil {
+                        QuietButton("再確認", symbol: "arrow.clockwise") {
+                            Task { @MainActor in await state.refreshPlugins() }
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    SmallButton("閉じる", kind: .secondary) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    if outdatedCount > 0 {
+                        SmallButton(
+                            "更新 \(outdatedCount) 件",
+                            kind: .primary,
+                            symbol: "arrow.down.circle",
+                            enabled: !state.pluginsBusy
+                        ) {
+                            Task { @MainActor in await state.installPlugins() }
+                        }
+                    }
+                }
+            }
+        } else {
+            EmptyView()
+        }
+    }
+
+    private func pluginRow(_ entry: PluginEntry) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text(entry.spec)
+                    .font(Theme.mono(10))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(entry.version ?? "未導入")
+                    .font(Theme.mono(10.5))
+                    .foregroundStyle(Theme.secondary)
+                if entry.pinned {
+                    Text("固定")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.secondary)
+                } else if entry.outdated, let latest = entry.latest {
+                    Text("→ \(latest)")
+                        .font(Theme.mono(10.5))
+                        .foregroundStyle(Theme.attention)
+                } else if entry.error != nil {
+                    Text("確認できません")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.danger.opacity(0.8))
+                }
+            }
+        }
+        .padding(.vertical, 7)
     }
 }
