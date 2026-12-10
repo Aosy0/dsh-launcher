@@ -100,7 +100,7 @@ enum DshUpdater {
             npm,
             ["install", "-g", "\(packageName)@\(info.targetVersion)"],
             timeout: 600,
-            environment: ["PATH": path]
+            environment: ["PATH": path, "HOME": Paths.home.path]
         )
         guard result.ok else {
             let detail = result.combined.trimmingCharacters(in: .whitespacesAndNewlines)
