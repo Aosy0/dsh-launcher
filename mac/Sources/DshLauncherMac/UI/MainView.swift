@@ -224,6 +224,9 @@ struct MainView: View {
             SmallButton("PWA を開く", kind: .primary, symbol: "square.and.arrow.up") {
                 openPWA()
             }
+            .contextMenu {
+                Button("PWA を認証し直す") { openPWA(force: true) }
+            }
             SmallButton("認証 URL", kind: .secondary, symbol: "link") {
                 issueAuthURL()
             }
@@ -247,9 +250,9 @@ struct MainView: View {
 
     /// Opening the PWA should not leave a sheet behind on the happy path;
     /// only a missing install or a failure is worth a dialog.
-    private func openPWA() {
+    private func openPWA(force: Bool = false) {
         Task { @MainActor in
-            await state.openPWA()
+            await state.openPWA(force: force)
             if state.pwaInfo?.installed == true, state.pwaInfo?.message == nil {
                 state.pwaInfo = nil
             }

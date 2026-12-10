@@ -468,14 +468,14 @@ final class AppState: ObservableObject {
 
     // MARK: PWA
 
-    func openPWA() async {
+    func openPWA(force: Bool = false) async {
         guard let local = localMachine else { return }
         let info = BrowserApp.info(for: local)
         pwaInfo = info
         Log.write("pwa info installed=\(info.installed) app=\(info.appPath ?? "-") message=\(info.message ?? "-")")
         onNeedsWindow?()
         if info.installed {
-            let auth = await PwaAuth.ensure(local, info)
+            let auth = await PwaAuth.ensure(local, info, force: force)
             guard auth.0 else {
                 pwaInfo?.message = auth.1
                 errorMessage = auth.1
