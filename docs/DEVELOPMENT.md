@@ -54,26 +54,70 @@ dotnet publish -c Release -r win-x64 --self-contained false `
 
 配布物は GitHub Actions が作る。**タグと csproj の `<Version>` は一致させる**（ワークフローが検証して失敗する）。
 macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージョン番号は持たない）。
-現状の `release.yml` は Windows 版だけをビルドする。Mac の配布物は Mac で
-`cd mac && ./build.sh` を実行して `DSHLauncher-<ver>-mac-<arch>.zip` を作り、必要なら手動で Release に添付する。
+`release.yml` は Windows と macOS の両方をビルドし、1 つの Release に添付する。macOS は
+`macos-14` ランナーで `mac/build.sh` を実行し、`DSHLauncher-<ver>-mac-<arch>.zip` を作る。
+手元で確認する場合も同じ `mac/build.sh` を使う。
 
-1. `src/DshLauncher/DshLauncher.csproj` の `<Version>` を上げる（例 `0.1.10`）
-2. ビルドして `dist\dshl.exe` を更新し、必要なら Mac でも `mac/build.sh` を実行して zip を作る。
-   README / このファイルを更新
-3. コミットして push: `git add -A; git commit -m "v0.1.10"; git push origin main`
-4. タグを作って push: `git tag v0.1.10; git push origin v0.1.10`
+### Actions の Run workflow からリリースする（エージェント不要）
+
+1. GitHub の Actions → `release` → **Run workflow** を開く
+2. Branch: `main` を選ぶ（それ以外はワークフローが拒否する）
+3. version: 空なら csproj の patch を1つ上げる。`0.1.24` のように指定もできる（`v` は不要）
+4. dry_run: チェックするとバージョン計算だけ行い、ブランチ・PR・タグ・Release を作らない
+5. **Run workflow** を押す
+
+実行内容:
+
+- `main` を checkout し、`release/vX.Y.Z-<run_id>` ブランチで `<Version>` を更新して
+  `chore(release): vX.Y.Z をリリースする` をコミットする
+- `main` への PR を作成し、`gh pr merge --merge` で自動マージする（main は PR 必須の
+  ruleset があるため、Actions から main へ直接 push しない）
+- マージコミットに `vX.Y.Z` タグを作成して push する。同じ実行内でビルドするため、タグ push で
+  別のワークフローは起動しない
+- PR を自動マージできない場合（承認やチェックが追加された場合など）は PR を残して失敗する。
+  その場合は PR を手でマージし、`git fetch origin main && git tag vX.Y.Z origin/main &&
+  git push origin vX.Y.Z` でタグを push すると、従来のタグ push 経路でリリースできる
+- 自己完結 exe、framework-dependent exe、`install.ps1`、`SHA256SUMS.txt` を作り、
+  Release を作成して `.github/release-header.md` を本文の先頭に置く
+- macOS の `DSHLauncher-<ver>-mac-<arch>.zip` も同じ Release に添付する（`macos-14`）
+- `dist\dshl.exe` はこの経路では更新しない。配布物は Release のアセット。必要なときだけ
+  手元で publish する（下記）
+- Run workflow は `github-actions[bot]` 名義で PR を作る。PR のコミットは bot に attribution
+  されるため、`Protect main` の「unattributed changes の追加承認」は要求されない（確認済み）。
+  将来 ruleset を変えて承認必須にした場合は、上記のとおり PR を残して失敗する
+- この経路は GitHub Actions の `GITHUB_TOKEN` で PR を作成・マージする。リポジトリ設定
+  「Allow GitHub Actions to create and approve pull requests」を有効にしておく
+  （`gh api -X PUT repos/Aosy0/dsh-launcher/actions/permissions/workflow
+  -F can_approve_pull_request_reviews=true`）。無効な場合は PR 作成で失敗する
+
+### 手元からタグを push してリリースする（従来の手順）
+
+1. `src/DshLauncher/DshLauncher.csproj` の `<Version>` を上げる（例 `0.1.24`）
+2. ビルドして `dist\dshl.exe` を更新する。Mac の zip はリリースワークフローが `mac/build.sh` で作る
+   （手元で確認する場合のみ Mac でも実行する）。README / このファイルを更新
+3. リリースブランチを作って PR にし、main へマージする（main は PR 必須）:
+   `git switch -c release/v0.1.24`
+   `git add -- src/DshLauncher/DshLauncher.csproj dist/dshl.exe README.md docs/DEVELOPMENT.md`
+   `git commit -m "chore(release): v0.1.24 をリリースする"`
+   `git push -u origin release/v0.1.24`
+   `gh pr create --base main --head release/v0.1.24 --fill`
+   `gh pr merge --merge`
+4. main のマージコミットにタグを付けて push:
+   `git fetch origin main; git tag v0.1.24 origin/main; git push origin v0.1.24`
 5. Actions が自動で実行される:
    - 自己完結の単一 exe `dshl-<ver>-win-x64.exe`（約 70MB、.NET 不要）
    - framework-dependent `dshl-<ver>-win-x64-framework-dependent.exe`（約 0.5MB）
+   - macOS `DSHLauncher-<ver>-mac-<arch>.zip`（`macos-14`、ad-hoc 署名）
    - `install.ps1` と `SHA256SUMS.txt`
    を添付した Release を作成（`gh release create --generate-notes`）
    インストール先には `install.ps1` / `update.cmd` / `uninstall.cmd` が置かれ、実行ポリシーに関係なく更新・削除できる
-7. Release 本文の先頭には `.github/release-header.md`（非公式の断り書き＋インストール1行）が自動で前置される
+6. Release 本文の先頭には `.github/release-header.md`（非公式の断り書き＋インストール1行）が自動で前置される
    （workflow の「Prepend unofficial-tool header」）
-6. 確認: `gh run list --workflow release.yml` / `gh release view v0.1.10` /
-   インストール動作は `.\install.ps1 -Version v0.1.10 -InstallDir $env:TEMP\dshl-test -NoShortcut` で確認できる
+7. 確認: `gh run list --workflow release.yml` / `gh release view v0.1.24` /
+   インストール動作は `.\install.ps1 -Version v0.1.24 -InstallDir $env:TEMP\dshl-test -NoShortcut` で確認できる
 
-- リポジトリの Actions は public リポジトリで自動実行される。手動実行は無し（タグのみ）
+- リポジトリの Actions は public リポジトリで自動実行される。手動実行は Actions の
+  **Run workflow** から。タグ push だけでも動く
 - 署名はしていないため、初回実行時に SmartScreen の警告が出る（README に案内あり）
 
 ## 実行時データ（秘密情報なし）
@@ -411,9 +455,9 @@ dshl stop lab --config /tmp/dshl-lab.json --json      # ポートが閉じ、pli
 
 ### 配布
 
-- `.github/workflows/release.yml` が `v*` タグ push で Windows と macOS の両方をビルドし、
-  1 つの GitHub Release に添付する。macOS は `macos-14` ランナーで `mac/build.sh` を実行し、
-  `DSHLauncher-<version>-mac-<arch>.zip` を `mac/dist` からアップロードする。
+- `.github/workflows/release.yml` が `v*` タグ push または手動実行で Windows と macOS の両方を
+  ビルドし、1 つの GitHub Release に添付する。macOS は `macos-14` ランナーで `mac/build.sh` を
+  実行し、`DSHLauncher-<version>-mac-<arch>.zip` を `mac/dist` からアップロードする。
 - 自動更新は `releases/latest` の `SHA256SUMS.txt` と zip を使う。タグと csproj の
   `<Version>` が一致しないとリリースジョブが失敗する。
 - 署名・公証は未対応（ad-hoc 署名）。配布時は README の Gatekeeper 手順を添える。

@@ -325,7 +325,7 @@ dshl --version
 
 ```
 dsh-launcher/
-├─ .github/workflows/release.yml  # v* タグ → Windows 版をビルドして GitHub Release を作成
+├─ .github/workflows/release.yml  # v* タグ → Windows/macOS 版をビルドして GitHub Release を作成
 ├─ install.ps1            # Windows 配布用インストーラ（latest を取得・検証・配置）
 ├─ tools/make-icon.py     # app.ico の生成（Pillow が必要）
 ├─ tools/make-mac-icon.py # macOS 用 AppIcon-1024.png の生成
