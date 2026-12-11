@@ -28,6 +28,12 @@ internal static class Ssh
         }
     }
 
+    /// <summary>PATH prefix that resolves dsh/node on a non-login POSIX ssh (same order as agent.sh).</summary>
+    public const string PosixPath =
+        "PATH=\"$HOME/.dsh/npm-global/bin:$HOME/.dsh/runtime/node/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; " +
+        "for p in \"$HOME\"/.nvm/versions/node/*/bin; do [ -d \"$p\" ] && PATH=\"$p:$PATH\"; done; " +
+        "export PATH";
+
     public static async Task<(int Exit, string Stdout, string Stderr)> RunAsync(
         string alias, string command, int timeoutSeconds = 20, string? stdin = null)
     {
@@ -107,9 +113,7 @@ internal static class Remote
         var watch = Stopwatch.StartNew();
 
         var probe = string.Join("; ",
-            "PATH=\"$HOME/.dsh/npm-global/bin:$HOME/.dsh/runtime/node/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"",
-            "for p in \"$HOME\"/.nvm/versions/node/*/bin; do [ -d \"$p\" ] && PATH=\"$p:$PATH\"; done",
-            "export PATH",
+            Ssh.PosixPath,
             "uname -s 2>/dev/null",
             "node -v 2>/dev/null",
             "command -v dsh 2>/dev/null || echo NO_DSH",
@@ -363,8 +367,7 @@ internal static class Remote
             return result.Exit == 0 && result.Stdout.Contains("id:", StringComparison.Ordinal) ? result.Stdout : null;
         }
         var posix = await Ssh.RunAsync(alias,
-            "PATH=\"$HOME/.dsh/npm-global/bin:$HOME/.dsh/runtime/node/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; " +
-            "for p in \"$HOME\"/.nvm/versions/node/*/bin; do [ -d \"$p\" ] && PATH=\"$p:$PATH\"; done; " +
+            Ssh.PosixPath + "; " +
             "d=$(command -v dsh) || exit 5; \"$d\" --profile '" + profile + "' --dump-config", 60);
         return posix.Exit == 0 && posix.Stdout.Contains("id:", StringComparison.Ordinal) ? posix.Stdout : null;
     }
