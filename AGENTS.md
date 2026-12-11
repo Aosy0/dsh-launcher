@@ -54,29 +54,37 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   同じネットワーク上のほかの端末から開ける。どちらも無ければ `127.0.0.1:<local>` の**この PC 用**で、
   ランチャー（または `--tunnel` の CLI）の実行中だけ有効。
   UI はボトムバー「認証 URL」（選択中のマシン）・行メニュー・トレイ、CLI は
-  `dshl auth-url [--tunnel] [--copy] [--open] [--json]`。macOS 版（`AuthURL.swift`）はローカルのみ。
+  `dshl auth-url [--tunnel] [--copy] [--open] [--json]`。macOS 版も同じ
+  （`AuthURL.swift` / `SshTunnel.swift`。リモートは SSH 転送、GUI は発行後も転送を保持）。
 - **アプリ内更新**: `Update.cs`。`releases/latest` を確認し、実行中の exe と同じ種類のアセットを
   SHA256 検証してから、非表示 PowerShell ヘルパーで exe を差し替えて再起動する（インストーラは呼ばない）。
-  UI はステータスバーの「v<ver> に更新」とトレイ通知、CLI は `dshl update [--check]`。
+  UI はステータスバーの「v<ver> に更新」とトレイ通知、CLI は
+  `dshl update [--check] [--yes] [--dry-run] [--json]`。
   更新先に書き込めない/別インスタンスが起動中なら実行しない。
+  macOS は `mac/Sources/DshLauncherMac/Update.swift`。同じ `releases/latest` / `SHA256SUMS.txt` を
+  検証し、`.app` を `ditto` で差し替える一時シェルヘルパーを `nohup` で起動して再起動する。
+  Release ワークフロー（`.github/workflows/release.yml`）が Windows と macOS の両方をビルドする。
 - **DSH 本体の更新**: `DshUpdate.cs`。npm レジストリの **dist-tags**（`latest` / `next` / `alpha` …）から
   最も新しい版を選び（プレリリースも対象）、`dsh` シム隣の
   `node_modules\@deepseek-ai\dsh\package.json` の版と比べる（読めない時だけ `dsh --version`）。
   チャネル名は UI に併記する（`0.2.2-rc.3（next）`）。
   新しければローカル行に「更新」バッジ、選択行の詳細に「DSH を更新」ボタン、ステータスバーに
-  `DSH <ver> に更新`、トレイに更新項目、CLI は `dshl dsh-update [--check] [--dry-run] [--json]`。
+  `DSH <ver> に更新`、トレイに更新項目、CLI は
+  `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`。
   更新は**停止 → `npm install -g @deepseek-ai/dsh@<確認した版>`（版を固定）→ 検証 → 起動**
   （稼働していなかったら起動しない。失敗時は元の版で起動し直す）。確認は起動直後と6時間ごと。
-  **ローカル専用**（リモートは `setup --install`）。macOS 版は未対応。Debug ビルドだけ
+  **ローカル専用**（リモートは `setup --install`）。macOS は `DshUpdate.swift`（npm は
+  `DshResolver` が nvm / `~/.npm-global` から解決）。Debug ビルドだけ
   `DSHL_DSH_TAGS` / `DSHL_DSH_NPM` の試験用シームを持つ（`DSHL_DSH_LATEST` は単一タグ用）。
 
-- **プラグインの更新**: `Plugins.cs`。`~/.dsh/profiles/<profile>/package.json` の依存と
+- **プラグインの更新**: `Plugins.cs`（macOS は `Plugins.swift`）。`~/.dsh/profiles/<profile>/package.json` の依存と
   `node_modules/<name>/package.json` の版を node 1 本のプローブで読み（SSH は stdin 渡し）、
   registry の dist-tags と比べて「現行 → 最新」を出す。反映は
   `dsh plugin --profile <p> add <name>@<latest>` 経由（DSH の互換ゲートを通すため `pnpm update --latest` は使わない）、
   `link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
   （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
-  適用後は DSH の再起動で反映する。**ローカル専用ではない**（リモートは SSH 越しに同じプローブ）。
+  適用後は DSH の再起動で反映する。Windows はリモートも SSH 越しに同じプローブを行う。
+  macOS はローカルのみ（リモートのプラグイン更新は未対応）。
 - **低い整合性ラベルに注意**: リポジトリが低い整合性（`icacls .` の `Mandatory Label\Low`）の場所にあると、
   dshl から起動した子プロセスも低い整合性になり、`%APPDATA%` / `%TEMP%` に書けず
   pnpm が `pnpm-store-operation-locks\all-stores.lock` の EACCES（`os error 5`）で失敗する。
@@ -100,7 +108,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   Cookie を保持せずリダイレクトも追わない（古いトークンの誤判定を防ぐ）。トークンは保存しない。
 - PWA は `~/Applications` の `Chrome Apps.localized` などの `.app` の Info.plist
   （`CrAppModeShortcutID` / `CrAppModeShortcutURL`）で検出して `open -a`。ブラウザ内部 DB は読まない。
-  PWA の初回認証（Cookie 再生成）は未実装。
+  PWA の初回認証は `PwaAuth.swift` が browser-session secret から署名クッキーを作り、
+  一時ローカルページをブラウザで開いて設定する（認証ページのタブは残る）。
 - Mac 版のバージョンは **Windows 版と同じ**。`mac/build.sh` が
   `src/DshLauncher/DshLauncher.csproj` の `<Version>` を読み、Info.plist と `dshl --version` に反映する。
   個別のバージョン番号は持たない。**リリース指示があるまで上げない**。

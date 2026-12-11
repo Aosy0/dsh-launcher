@@ -1,6 +1,7 @@
 name: release
 
-# Builds the Windows executables and publishes them to GitHub Releases.
+# Builds the Windows executables and the macOS app, then publishes them to
+# GitHub Releases.
 #
 # - Tag push: `git tag v0.1.24 && git push origin v0.1.24`
 # - Manual: Actions -> release -> Run workflow. The version is computed from
@@ -175,7 +176,7 @@ jobs:
           git push origin "refs/tags/$TAG"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  release:
+  windows:
     needs: prepare
     if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
     runs-on: windows-latest
@@ -223,7 +224,7 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o out/full
 
-      - name: Collect release assets
+      - name: Collect Windows assets
         shell: pwsh
         run: |
           $version = $env:VERSION
@@ -231,35 +232,110 @@ jobs:
           Copy-Item out/full/dshl.exe "assets/dshl-$version-win-x64.exe"
           Copy-Item out/portable/dshl.exe "assets/dshl-$version-win-x64-framework-dependent.exe"
           Copy-Item install.ps1 assets/install.ps1
-
-          $sums = Get-ChildItem assets -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name |
-            ForEach-Object {
-              "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-            }
-          $sums | Set-Content assets/SHA256SUMS.txt -Encoding ascii
-
           Get-ChildItem assets | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } | Format-Table -AutoSize
 
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: assets/*
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
+    runs-on: macos-14
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
+
+      - name: Check tag matches project version
+        shell: bash
+        run: |
+          tag="$TAG"
+          version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' src/DshLauncher/DshLauncher.csproj | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$version" ] || [ "$tag" != "v$version" ]; then
+            echo "tag $tag does not match <Version>$version</Version>" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build macOS app
+        working-directory: mac
+        run: |
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Verify bundle version
+        shell: bash
+        run: |
+          app="mac/dist/DSH Launcher.app"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$version" != "$VERSION" ]; then
+            echo "bundle version $version != $VERSION" >&2
+            exit 1
+          fi
+          ls -lh mac/dist
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: mac/dist/DSHLauncher-*-mac-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, windows, macos]
+    if: always() && needs.windows.result == 'success' && needs.macos.result == 'success' && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: assets
+
+      - name: Download macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: assets
+
+      - name: Create checksums
+        shell: bash
+        run: |
+          cd assets
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | sort \
+            | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem assets -File | Select-Object -ExpandProperty FullName
-          gh release create $env:TAG @files `
-            --title $env:TAG `
+          gh release create "$TAG" assets/* \
+            --title "$TAG" \
             --generate-notes
 
       - name: Prepend unofficial-tool header
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:TAG
-          $header = Get-Content .github/release-header.md -Raw
-          $generated = gh release view $tag --json body --jq '.body'
-          $body = $header + "`n`n" + $generated
-          $body | Set-Content -Path release-body.md -Encoding utf8
-          gh release edit $tag --notes-file release-body.md
+          header="$(cat .github/release-header.md)"
+          generated="$(gh release view "$TAG" --json body --jq '.body')"
+          printf '%s\n\n%s\n' "$header" "$generated" > release-body.md
+          gh release edit "$TAG" --notes-file release-body.md

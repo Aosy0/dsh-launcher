@@ -29,9 +29,9 @@ README 内に併記しています。
 | ローカル起動 | タスクスケジューラ＋`wscript` の非表示起動 | ユーザー LaunchAgent（`RunAtLoad` 無効＋`kickstart`） |
 | リモート操作 | SSH＋`agent.sh` / `agent.ps1` | 同左（`agent.sh` は macOS の `nohup` / `lsof` 対応） |
 | PWA 検出 | 各ブラウザの `Web Applications\_crx_<id>` | `~/Applications/*.localized/*.app` の Info.plist |
-| PWA 初回認証 | 署名クッキーを自動生成して設定 | 未対応（認証 URL で対応） |
-| 認証 URL | 起動ログの `?token=` を検証して発行（リモートは公開 URL を優先、SSH 転送越しに検証） | 同左（起動直後は最大 10 秒待つ。ローカルのみ） |
-| アプリ内更新 | あり（GitHub Releases） | なし（ビルドし直し） |
+| PWA 初回認証 | 署名クッキーを自動生成して設定 | 同左（認証ページをブラウザで開く方式） |
+| 認証 URL | 起動ログの `?token=` を検証して発行（リモートは公開 URL を優先、SSH 転送越しに検証） | 同左（起動直後は最大 10 秒待つ。リモートは SSH 転送） |
+| アプリ内更新 | あり（GitHub Releases） | あり（GitHub Releases、zip を差し替えて再起動） |
 | 配布 | 自己完結 exe / `install.ps1` | `.app` zip / `install.sh`（ad-hoc 署名） |
 | CLI | `dshl.exe`（GUI と同一） | `dshl`（`.app` 内バイナリのラッパー） |
 
@@ -74,6 +74,7 @@ macOS 13 以降。Xcode Command Line Tools（`swift` / `sips` / `iconutil` / `co
 cd mac
 ./build.sh          # dist/DSH Launcher.app / dist/dshl / dist/DSHLauncher-<version>-mac-<arch>.zip
 ./install.sh        # ~/Applications/DSH Launcher.app と ~/.local/bin/dshl
+./check.sh          # ビルドして .app / CLI / csproj のバージョン一致を確認
 ```
 
 - アプリは `~/Applications`、CLI は `~/.local/bin` に置く。`/Applications` も sudo も使わない。
@@ -106,7 +107,7 @@ cd mac
    経由するので、ランチャーを閉じても残る。
 3. リモートが「要セットアップ」なら「DSH をセットアップ」で Node と dsh を導入する。
 4. 「PWA を開く」で、DSH をインストール済みブラウザの Web アプリとして開ける。
-   Windows は初回（未認証）に自動で認証を更新してから開く。未インストールならブラウザで開いて
+   Windows / macOS とも初回（未認証）に自動で認証を更新してから開く。未インストールならブラウザで開いて
    追加する手順を案内する。
 5. コマンドラインは同じバイナリ:
 
@@ -146,7 +147,7 @@ cd mac
 `~/.dsh/runtime/node` から Node 24.9+ と dsh を解決して PATH を明示する。ログ
 （`?token=` を含む）は 0600、アプリのデータフォルダは 0700。
 
-### DSH 本体の更新（Windows）
+### DSH 本体の更新
 
 ランチャー自身の更新（アプリ内更新）とは別に、起動対象の `@deepseek-ai/dsh` も GUI から更新できる。
 
@@ -159,9 +160,11 @@ cd mac
 - 更新は **停止 → `npm install -g @deepseek-ai/dsh@<version>`（版を固定）→ 検証 → 起動**。
   稼働していなかった場合は起動しない。失敗したら元の版で起動し直し、理由を表示する。
   ログは `%APPDATA%\DshLauncher\logs\dsh-update.log`。
-- 対象は**この PC（ローカル）のみ**。リモートは「DSH をセットアップ…」で導入する（macOS 版は未対応）。
+- 対象は**この PC（ローカル）のみ**。リモートは「DSH をセットアップ…」で導入する。
+- macOS も同じ流れ（停止 → `npm install -g @deepseek-ai/dsh@<version>` → 検証 → 起動）。
+  npm と Node は launcher が nvm / `~/.npm-global` から解決する。
 
-### プラグインの更新（Windows）
+### プラグインの更新
 
 マシンごとに、その DSH プロファイルのプラグインを一覧して更新できる。
 
@@ -173,6 +176,8 @@ cd mac
 - 反映には DSH の再起動が要る。フッタの「再起動」からそのまま実行できる。
 - 注意: 低い整合性ラベルのフォルダ（`%USERPROFILE%\Documents` など）から起動していると、pnpm が
   ストアのロックを開けず `os error 5` で失敗する。フォルダに medium を設定するか、別の場所に置く。
+  これは Windows 固有の注意で、macOS には該当しない。
+- macOS 版はローカルのみ（リモートのプラグイン更新は未対応）。
 
 ### リモート
 
@@ -201,7 +206,7 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
   この PC のブラウザ専用になる（ランチャーまたは `--tunnel` の CLI の実行中だけ有効）。
 - トークンは認証情報そのもの。ランチャーはファイルに保存せず、画面・クリップボード・CLI の
   stdout / JSON に出すだけ。dsh を再起動すると URL は変わる。
-- 起動直後のログ行を Windows は 2.5 秒、macOS は 10 秒待つ。**macOS 版はローカルのみ**（リモート転送は未対応）。
+- 起動直後のログ行を Windows は 2.5 秒、macOS は 10 秒待つ。macOS もリモートは SSH 転送越しに検証する。
 
 ### PWA（Web アプリ）を開く
 
@@ -213,8 +218,9 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
 
 **macOS**: Chromium 系ブラウザが `~/Applications/Chrome Apps.localized` などに作る `.app` の
 `Contents/Info.plist`（`CrAppModeShortcutID` / `CrAppModeShortcutURL`）を読み、`open -a` で起動する。
-ブラウザ内部 DB は読まない。**初回認証のクッキー自動生成は未実装**で、認証 URL をブラウザで開いて
-認証する。
+ブラウザ内部 DB は読まない。初回認証は Windows と同じ browser-session secret から署名クッキーを
+作り、一時ローカルページをブラウザで開いて設定してから PWA を開く（macOS では認証ページの
+タブが一瞬残る。閉じてよい）。
 
 どちらも app id は manifest id の**二重 SHA-256**（先頭 16 バイトを a–p に写像）。DSH の manifest は
 `start_url: "./"` なので、`http://127.0.0.1:3080/` の app id は
@@ -229,18 +235,18 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
 | アプリログ | — | `~/Library/Application Support/DshLauncher/logs/app.log` |
 | 起動スクリプト | `%APPDATA%\DshLauncher\run\<id>.cmd` / `.vbs` | `~/Library/Application Support/DshLauncher/run/<id>.sh` |
 | スケジューラ | タスク `DshLauncher\start-<id>` | LaunchAgent `io.github.aosy0.dshlauncher.start-<id>.plist` |
-| PWA 認証の記憶 | `%APPDATA%\DshLauncher\pwa-auth.json` | なし |
-| DSH 更新ログ | `%APPDATA%\DshLauncher\logs\dsh-update.log` | なし |
+| PWA 認証の記憶 | `%APPDATA%\DshLauncher\pwa-auth.json` | `~/Library/Application Support/DshLauncher/pwa-auth.json` |
+| DSH 更新ログ | `%APPDATA%\DshLauncher\logs\dsh-update.log` | なし（アプリログに記録） |
 | リモートヘルパー | `~/.dsh/dshl/agent.ps1` | `~/.dsh/dshl/agent.sh` |
 
 ### バージョン
 
-`src/DshLauncher/DshLauncher.csproj` の `<Version>` が**唯一の情報源**です（現在 `0.1.18`）。
+`src/DshLauncher/DshLauncher.csproj` の `<Version>` が**唯一の情報源**です（現在 `0.1.23`）。
 
 - Windows: UI 右下と `dshl --version` がアセンブリのバージョンを表示する。
 - macOS: `mac/build.sh` が csproj の `<Version>` を読み、`CFBundleShortVersionString` /
   `CFBundleVersion` に設定する。`dshl --version` はバンドルの値を表示する。
-- リリースのタグ `vX.Y.Z` は `<Version>` と一致させる（Windows の Release ワークフローが検証する）。
+- リリースのタグ `vX.Y.Z` は `<Version>` と一致させる（Release ワークフローの Windows / macOS 両ジョブが検証する）。
   macOS 版も同じ番号を使う。個別のバージョン番号は持たない。
 
 ## CLI
@@ -258,23 +264,26 @@ dshl remove <machine>
 dshl open [machine] [--dry-run]
 dshl pwa [--open] [--dry-run] [--json]
 dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
+dshl update [--check] [--yes] [--dry-run] [--json]
 dshl dsh-update [--check] [--dry-run] [--json]
 dshl plugins [machine] [--update [--yes]] [--json]
 dshl gui
 dshl --version
 ```
 
-- Windows のみ: `dshl update [--check] [--dry-run] [--json]`（アプリ内更新）。
-- Windows のみ: `dshl dsh-update [--check] [--dry-run] [--json]`（DSH 本体の更新。`--check` は確認だけ、
+- `dshl update [--check] [--yes] [--dry-run] [--json]`（アプリ内更新。Windows / macOS）。
+  `--yes` が無いとインストールせず、計画を出すだけで終わる。
+- `dshl dsh-update [--check] [--dry-run] [--json]`（DSH 本体の更新。`--check` は確認だけ、
   `--dry-run` は実行内容の表示）。更新の必要がなければ終了コード `2`。
-- Windows のみ: `dshl plugins [machine] [--update [--yes]] [--json]`（プラグインの一覧と更新）。
+- `dshl plugins [machine] [--update [--yes]] [--json]`（プラグインの一覧と更新。Windows / macOS）。
   `--update` は `--yes` が無いと計画を出すだけで終わる。更新が無ければ終了コード `2`。
+  macOS はローカルのみ（CLI でリモートを指定すると未対応のエラー）。
 - macOS の開発用: `dshl snapshot <out.png>`（一覧をオフスクリーン描画。SSH から `screencapture` が
   使えない環境の確認用。ユーザー向け機能ではない）。
 - `--config <path>` で別の `hosts.json` を使える（ラボ検証用）。
 - 終了コード: `0` 成功 / `1` エラー / `2` 変更なし / `3` 到達不可 / `4` 要セットアップ。
 
-## 実装状況（v0.1.20 / 2026-12-01）
+## 実装状況（v0.1.24 予定 / 2026-12-11）
 
 | 機能 | Windows | macOS |
 |---|---|---|
@@ -290,12 +299,12 @@ dshl --version
 | リモート: DSH の自動セットアップ（Node 24.9+ と dsh） | ✅ 実機確認 | ✅ 実装（dry-run まで確認） |
 | ログ表示（ローカルはファイル、リモートは tail） | ✅ 実装 | ✅ 実装 |
 | マシン追加（SSH エイリアス・ポート・プロファイル） | ✅ 実装 | ✅ 実装 |
-| PWA を開く（Web アプリ検出・起動） | ✅ 実機確認（初回認証も自動） | ✅ 検出・起動（初回認証の自動化は未対応） |
-| 新しいブラウザの認証 URL（`?token=` 付き）の発行 | ✅ 実機確認（リモートは Tailscale URL / SSH 転送） | ✅ 実機確認（ローカルのみ） |
-| アプリ内更新（通知 → ダウンロード → 置き換え → 再起動） | ✅ 実装・実機確認 | — |
-| DSH 本体の更新（npm の dist-tags から最新を確認 → 停止 → インストール → 起動） | ✅ 実装（ラボで GUI/CLI 確認） | — |
-| プラグインの更新（プロファイルの一覧・最新確認・選択して適用 → 再起動） | ✅ 実装（GUI/CLI 確認） | — |
-| 配布（Release / インストーラ / アイコン） | ✅ v0.1.10 から | ✅ .app / zip / `install.sh` |
+| PWA を開く（Web アプリ検出・起動） | ✅ 実機確認（初回認証も自動） | ✅ 実装（初回認証も自動。認証ページを開く方式） |
+| 新しいブラウザの認証 URL（`?token=` 付き）の発行 | ✅ 実機確認（リモートは Tailscale URL / SSH 転送） | ✅ 実装（ローカルは実機確認、リモートは SSH 転送） |
+| アプリ内更新（通知 → ダウンロード → 置き換え → 再起動） | ✅ 実装・実機確認 | ✅ 実装（実機確認は次の Release から） |
+| DSH 本体の更新（npm の dist-tags から最新を確認 → 停止 → インストール → 起動） | ✅ 実装（ラボで GUI/CLI 確認） | ✅ 実装（実機確認は未） |
+| プラグインの更新（プロファイルの一覧・最新確認・選択して適用 → 再起動） | ✅ 実装（GUI/CLI 確認、リモート対応） | ✅ 実装（ローカルのみ、実機確認は未） |
+| 配布（Release / インストーラ / アイコン） | ✅ v0.1.10 から | ✅ GitHub Actions で zip を Release に添付 |
 | URL の編集 UI / フィルタ表示（9台以上） | ⏳ 次段 | ⏳ 次段 |
 
 ## 開発とビルド
@@ -316,7 +325,7 @@ dshl --version
 
 ```
 dsh-launcher/
-├─ .github/workflows/release.yml  # v* タグ → Windows 版をビルドして GitHub Release を作成
+├─ .github/workflows/release.yml  # v* タグ → Windows/macOS 版をビルドして GitHub Release を作成
 ├─ install.ps1            # Windows 配布用インストーラ（latest を取得・検証・配置）
 ├─ tools/make-icon.py     # app.ico の生成（Pillow が必要）
 ├─ tools/make-mac-icon.py # macOS 用 AppIcon-1024.png の生成
@@ -364,6 +373,23 @@ macOS 版は v0.1.16 が初版です。以下はプラットフォームごと�
 - 実機（Apple M1 / macOS 27.0.1）で、ローカル 3080 の launchd 起動/停止/再起動、minipc（Linux）/
   cps（Windows）の検出・起動/停止、認証 URL、PWA 検出を確認。
 - **未対応**: アプリ内更新、PWA 初回認証の自動化、リモートの認証 URL、公証（ad-hoc 署名のみ）。
+
+### macOS 版（未リリース / v0.1.24 予定）
+
+- **アプリ内更新**。GitHub Releases の macOS 用 zip を SHA256 検証してから `.app` を差し替え、
+  新しいバンドルで再起動する。メニューバー・`dshl update` から実行できる。GitHub Actions の
+  `release` ワークフローが Windows と macOS の両方をビルドして添付する。
+- **DSH 本体の更新**。npm の dist-tags から最新（プレリリース含む）を選び、停止 → 固定版で
+  `npm install -g` → 検証 → 起動。ローカルのみ。
+- **プラグインの更新**。プロファイルの依存と `node_modules` の版を読み、npm の latest と比較して
+  1 件ずつ `dsh plugin --profile <p> add <name>@<version>` で更新する。
+- **リモートの認証 URL**。SSH 転送（`ssh -N -L 127.0.0.1:<13080…>:127.0.0.1:<port>`）越しに
+  起動ログの token を検証する。URL はランチャー実行中だけ有効。
+- **PWA の初回認証**。`$DSH_HOME/.credentials.yaml` の browser-session secret から署名クッキーを
+  作り、一時ローカルページをブラウザで開いて設定してから PWA を開く。認証ページのタブは閉じてよい。
+  PWA が 401 のときは、ボトムバーの「PWA を開く」を右クリック →「PWA を認証し直す」。
+
+実機ビルド・認証（アドホック署名）は次のリリース時に確認する。公証は未対応。
 
 ### Windows 版
 
@@ -414,7 +440,7 @@ macOS 版は v0.1.16 が初版です。以下はプラットフォームごと�
   - 更新は停止 → `npm install -g`（版を固定）→ 版の検証 → 起動。稼働していなければ起動しない。
     失敗時は元の版で起動し直し、npm 出力の末尾を添える。出力は `logs\dsh-update.log` に残す。
   - トレイに「DSH <ver> に更新…」「DSH の更新を確認…」、CLI に `dshl dsh-update [--check] [--dry-run] [--json]`。
-  - 対象はローカルのみ（リモートは `setup --install`、macOS 版は未対応）。
+  - 対象はローカルのみ（リモートは `setup --install`。macOS 対応は次の版で追加）。
 - 読み取り専用の CLI コマンド（`status` / `dsh-update --check` など）は、設定ディレクトリに書き込めなくても
   失敗扱いにしないようにした（終了コードはコマンドの結果のまま）。
 

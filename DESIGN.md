@@ -229,7 +229,7 @@ PWA の自動認証（5.7）はこの PC の PWA プロファイルだけを対�
   CLI の stdout/JSON に出すだけ。ダイアログにも注意書きを出す。
 - **制限**: ランチャー経由で起動した DSH のみ（ローカルは直接、リモートは SSH 転送越し）。
   `printUrl: false` の構成では発行できない。リモートは公開 URL が無ければこの PC のブラウザ専用で、
-  ランチャー（または `--tunnel` の CLI）が動いている間だけ開ける。macOS 版はローカルのみ。
+  ランチャー（または `--tunnel` の CLI）が動いている間だけ開ける。macOS 版も同じ。
 
 ## 6. CLI（`dshl`、GUI と同一 exe）
 
@@ -390,7 +390,7 @@ GUI から更新できるようにする。
   失敗時は元の版で起動し直し、理由と npm 出力の末尾 6 行を返す。npm の出力は
   `%APPDATA%\DshLauncher\logs\dsh-update.log` に残す。
 - **範囲**: ローカルマシンのみ。リモートはホストごとに npm prefix が違うため `setup --install` が
-  受け持つ。macOS 版は未対応（README の実装状況に記載）。
+  受け持つ。macOS も同じ流れ（`DshUpdate.swift`、npm は `DshResolver` が解決）。
 - **プレリリースの扱い**: 新しければ `next` / `alpha` なども候補にする（例: `latest` が
   `0.2.2-rc.1`、`next` が `0.2.2-rc.3` なら `next` を提示）。将来のメジャーのプレリリース
   （`1.0.0-alpha.1`）も semver 上は新しいので候補になり得るため、**どの版かは常に UI・確認
@@ -401,7 +401,7 @@ GUI から更新できるようにする。
 
 ---
 
-## 13. macOS 版（v0.1.16 で追加 / 2026-11-13）
+## 13. macOS 版（v0.1.16 で追加 / 2026-11-13、更新系は v0.1.24 予定）
 
 Windows 版とはコードを共有せず、macOS ネイティブ（Swift 6 / SwiftUI + AppKit）で再実装した。
 WPF は macOS で動かず、Windows 固有機能（Task Scheduler / wscript / レジストリ /
@@ -486,7 +486,8 @@ Windows 版と同じ「SSH + 小さなヘルパー」方式。
 - 起動直後はトークン行が揃うまで最大 10 秒リトライする。
 - 表示 URL は `hosts.json` の `url` → ログの非ループバック URL → `http://127.0.0.1:<port>/`
   の順。ローカル URL も併記する。トークンは保存しない。
-- 対象はランチャー経由で起動したローカル DSH のみ（macOS 版。Windows 版は SSH 転送でリモートにも対応）。
+- ローカルに加え、リモートは SSH 転送（`ssh -N -L 127.0.0.1:<13080…>:127.0.0.1:<port>`）越しに
+  同じ検証をする。URL はランチャー（または `--tunnel` の CLI）の実行中だけ有効。
 
 ### 13.7 PWA（Web アプリ）
 
@@ -499,8 +500,9 @@ Windows 版と同じ「SSH + 小さなヘルパー」方式。
   `http://127.0.0.1:3080/` → `hgiemfgfjhalibdoboikeiepnnjapnpc`）。
 - インストール済みなら `/usr/bin/open -a <bundle>`。未インストールなら既定ブラウザで URL を
   開き、インストール手順を案内するだけ（勝手にインストールしない）。
-- **未対応**: 初回認証（401）用クッキーの再生成・ブラウザへの設定（Windows 版 `PwaAuth.cs`）。
-  Mac 版 v0.1 では認証 URL をブラウザで開いて認証する運用にする。
+- 初回認証は `$DSH_HOME/.credentials.yaml` の browser-session secret から署名クッキーを作り、
+  一時ローカルページをブラウザで開いて設定してから PWA を開く。macOS では認証ページのタブが
+  残る（Windows 版のような非表示ウィンドウは作らない）。
 
 ### 13.8 データの場所
 
@@ -511,6 +513,7 @@ Windows 版と同じ「SSH + 小さなヘルパー」方式。
 | 起動スクリプト | `~/Library/Application Support/DshLauncher/run/` |
 | LaunchAgent | `~/Library/LaunchAgents/io.github.aosy0.dshlauncher.start-<id>.plist` |
 | リモートヘルパー | リモートの `~/.dsh/dshl/agent.sh` / `agent.ps1` |
+| PWA 認証の記憶 | `pwa-auth.json`（browser-session の有効期限だけ。トークンは保存しない） |
 
 ### 13.9 決定事項
 
@@ -522,11 +525,12 @@ Windows 版と同じ「SSH + 小さなヘルパー」方式。
   発見しやすさを優先）。
 - PWA 検出は **.app バンドルの plist のみ**。ブラウザの Cookie DB や内部 DB は読まない。
 - 認証 URL の検証は **Cookie を保持しない**（古いトークンの誤判定を防ぐ）。
-- Mac 版は**自動更新なし**。更新はビルドし直す。Windows 版の exe 自己更新は持ち込まない。
+- Mac 版の自動更新は **Release の zip を SHA256 検証 → `.app` を `ditto` で差し替え →
+  再起動**。Windows 版の exe 差し替えヘルパーは持ち込まず、macOS の `.app` バンドルを
+  一時シェル（`nohup`）で入れ替える。GitHub Actions が Windows と macOS の両方をビルドする。
 - UI の自動検証は SSH からの `screencapture` が TCC で失敗するため、プロセス・ログ・
   HTTP 応答で行う。実画面の確認は人手で行う。
 
 ---
 
 *デザインは unslop（Damir Sokolovsky, CC BY 4.0）の手順に従って作成。*
-

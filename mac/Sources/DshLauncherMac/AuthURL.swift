@@ -31,10 +31,11 @@ enum AuthURL {
 
     // MARK: - Issue
 
-    /// Issues the URL for a running local DSH, or explains why it cannot.
+    /// Issues the URL for a running local DSH, or for a remote one through a
+    /// launcher-owned SSH tunnel, or explains why it cannot.
     static func issue(for machine: Machine) async -> AuthURLResult {
-        guard machine.kind == .local else {
-            return failure("認証 URL はこの PC の DSH で発行できます（リモートは未対応です）。")
+        if machine.kind == .ssh {
+            return await issueRemote(machine)
         }
 
         guard let pid = Ports.listenerPID(machine.port) else {
@@ -93,12 +94,74 @@ enum AuthURL {
         )
     }
 
+    private static func issueRemote(_ machine: Machine) async -> AuthURLResult {
+        let (tunnel, message) = await SshTunnels.ensure(machine)
+        guard let tunnel else { return failure(message) }
+
+        let deadline = Date().addingTimeInterval(startupGrace)
+        var sawStartupLine = false
+        var sawToken = false
+        var newestRejected = false
+
+        while true {
+            let lines = await RemoteMachine.tail(machine, lines: 200)
+            for (index, printed) in candidates(lines: lines).enumerated() {
+                sawStartupLine = true
+                if Date() >= deadline { break }
+                guard let token = token(of: printed) else { continue }
+                sawToken = true
+                let verdict = await probe(port: tunnel.localPort, token: token)
+                switch verdict {
+                case .accepted:
+                    return build(
+                        machine: machine,
+                        printed: printed,
+                        token: token,
+                        pid: nil,
+                        port: tunnel.localPort,
+                        viaTunnel: true
+                    )
+                case .rejected:
+                    if index == 0 { newestRejected = true }
+                case .unreachable:
+                    if index == 0 { newestRejected = false }
+                }
+            }
+
+            if Date() >= deadline { break }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled { break }
+        }
+
+        if newestRejected {
+            return failure("起動時の認証 URL は古くなっています。ランチャーから再起動すると新しい URL を発行できます。")
+        }
+        if sawToken {
+            return failure(
+                "認証 URL を検証できませんでした。\(machine.name) のポート \(machine.port) の応答を待ちましたが"
+                    + "タイムアウトしました（接続先で DSH が起動しているか確認してください）。"
+            )
+        }
+        if sawStartupLine {
+            return failure(
+                "認証 URL を取得できませんでした。\(machine.name) の起動ログの `dsh web:` 行に token がありません。"
+            )
+        }
+        return failure(
+            "認証 URL を取得できませんでした。\(machine.name) の起動ログに `dsh web: …?token=…` がありません"
+                + "（ランチャー経由で起動すると取得できます）。"
+        )
+    }
+
     // MARK: - Log candidates
 
     /// Startup URLs in the log, newest first and de-duplicated.
     private static func candidates(_ machine: Machine) -> [URL] {
+        candidates(lines: readLogLines(Paths.logPath(machine.id)))
+    }
+
+    private static func candidates(lines: [String]) -> [URL] {
         guard let regex = startupLine else { return [] }
-        let lines = readLogLines(Paths.logPath(machine.id))
 
         var urls: [URL] = []
         var seen = Set<String>()
@@ -227,20 +290,24 @@ enum AuthURL {
         machine: Machine,
         printed: URL,
         token: String,
-        pid: Int
+        pid: Int?,
+        port: Int? = nil,
+        viaTunnel: Bool = false
     ) -> AuthURLResult {
-        let loopback = "http://127.0.0.1:\(machine.port)/"
+        let loopback = "http://127.0.0.1:\(port ?? machine.port)/"
         let localURL = withToken(loopback, token: token) ?? loopback
 
         var externalBase: String?
-        if let configured = machine.url?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !configured.isEmpty,
-           let url = URL(string: configured),
-           isWeb(url) {
-            externalBase = configured
-        }
-        if externalBase == nil, isWeb(printed), !isLoopback(printed) {
-            externalBase = printed.absoluteString
+        if !viaTunnel {
+            if let configured = machine.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !configured.isEmpty,
+               let url = URL(string: configured),
+               isWeb(url) {
+                externalBase = configured
+            }
+            if externalBase == nil, isWeb(printed), !isLoopback(printed) {
+                externalBase = printed.absoluteString
+            }
         }
 
         let externalURL = externalBase.flatMap { withToken($0, token: token) }
@@ -250,7 +317,8 @@ enum AuthURL {
             localUrl: localURL,
             externalUrl: externalURL,
             pid: pid,
-            message: ""
+            message: "",
+            viaTunnel: viaTunnel
         )
     }
 
