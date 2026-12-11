@@ -1,0 +1,23 @@
+name: pr-create-test
+
+on:
+  push:
+    branches:
+      - test/pr-create-bot
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --base main --head "$GITHUB_REF_NAME" \
+            --title "test: bot PR creation (do not merge)" \
+            --body "GitHub Actions の GITHUB_TOKEN で PR を作成できるかの確認用です。マージしません。"
