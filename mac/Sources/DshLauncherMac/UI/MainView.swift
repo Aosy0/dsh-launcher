@@ -15,6 +15,9 @@ struct MainView: View {
         case rename(Machine)
         case authURL
         case pwa
+        case updateLauncher
+        case updateDsh
+        case plugins
         case error
 
         var id: String {
@@ -31,6 +34,12 @@ struct MainView: View {
                 return "authURL"
             case .pwa:
                 return "pwa"
+            case .updateLauncher:
+                return "updateLauncher"
+            case .updateDsh:
+                return "updateDsh"
+            case .plugins:
+                return "plugins"
             case .error:
                 return "error"
             }
@@ -74,6 +83,25 @@ struct MainView: View {
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
+            if let info = state.updateCheck, info.isNewer {
+                Button {
+                    state.updatePrompt = info
+                } label: {
+                    Text("v\(info.targetVersion) に更新")
+                        .font(Theme.caption)
+                        .foregroundStyle(Theme.attention)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(Theme.attention.opacity(0.12))
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(Theme.attention.opacity(0.35), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("DSH Launcher の更新があります")
+            }
             refreshControl
         }
         .padding(.horizontal, Metrics.headerPaddingH)
@@ -196,6 +224,9 @@ struct MainView: View {
             SmallButton("PWA を開く", kind: .primary, symbol: "square.and.arrow.up") {
                 openPWA()
             }
+            .contextMenu {
+                Button("PWA を認証し直す") { openPWA(force: true) }
+            }
             SmallButton("認証 URL", kind: .secondary, symbol: "link") {
                 issueAuthURL()
             }
@@ -219,9 +250,9 @@ struct MainView: View {
 
     /// Opening the PWA should not leave a sheet behind on the happy path;
     /// only a missing install or a failure is worth a dialog.
-    private func openPWA() {
+    private func openPWA(force: Bool = false) {
         Task { @MainActor in
-            await state.openPWA()
+            await state.openPWA(force: force)
             if state.pwaInfo?.installed == true, state.pwaInfo?.message == nil {
                 state.pwaInfo = nil
             }
@@ -230,7 +261,7 @@ struct MainView: View {
 
     private func issueAuthURL() {
         Task { @MainActor in
-            await state.prepareAuthURL(for: state.localMachine)
+            await state.prepareAuthURL(for: selectedMachine)
         }
     }
 
@@ -260,6 +291,9 @@ struct MainView: View {
         if let info = state.pwaInfo {
             if !(info.installed && info.message == nil) { return .pwa }
         }
+        if state.updatePrompt != nil { return .updateLauncher }
+        if state.dshPrompt != nil { return .updateDsh }
+        if state.showPlugins { return .plugins }
         if state.errorMessage != nil { return .error }
         return nil
     }
@@ -288,6 +322,12 @@ struct MainView: View {
             AuthURLDialog(state: state, dismiss: { dismissActiveDialog() })
         case .pwa:
             PwaDialog(state: state, dismiss: { dismissActiveDialog() })
+        case .updateLauncher:
+            LauncherUpdateDialog(state: state, dismiss: { dismissActiveDialog() })
+        case .updateDsh:
+            DshUpdateDialog(state: state, dismiss: { dismissActiveDialog() })
+        case .plugins:
+            PluginsDialog(state: state, dismiss: { dismissActiveDialog() })
         case .error:
             ErrorDialog(state: state, dismiss: { dismissActiveDialog() })
         }
@@ -308,6 +348,13 @@ struct MainView: View {
             state.authURL = nil
         case .pwa:
             state.pwaInfo = nil
+        case .updateLauncher:
+            state.updatePrompt = nil
+        case .updateDsh:
+            state.dshPrompt = nil
+        case .plugins:
+            state.showPlugins = false
+            state.pluginReport = nil
         case .error:
             state.errorMessage = nil
         }
@@ -497,15 +544,41 @@ private struct MachineDetailPanel: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 8) {
-            actionButtons
-            Spacer(minLength: 8)
-            if let busy = busy {
-                ProgressView()
-                    .controlSize(.small)
-                Text("\(busy.label) \(busy.elapsedText)")
-                    .font(Theme.mono(11))
-                    .foregroundStyle(Theme.attention)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                actionButtons
+                Spacer(minLength: 8)
+                if let busy = busy {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("\(busy.label) \(busy.elapsedText)")
+                        .font(Theme.mono(11))
+                        .foregroundStyle(Theme.attention)
+                }
+            }
+            if machine.isLocal {
+                HStack(spacing: 8) {
+                    SmallButton(
+                        state.dshInfo?.isNewer == true ? "DSH を更新" : "DSH を確認",
+                        kind: .secondary,
+                        symbol: "arrow.down.circle"
+                    ) {
+                        if let info = state.dshInfo, info.isNewer {
+                            state.dshPrompt = info
+                        } else {
+                            Task { @MainActor in
+                                await state.checkDsh(manual: true)
+                                if let info = state.dshInfo, info.isNewer {
+                                    state.dshPrompt = info
+                                }
+                            }
+                        }
+                    }
+                    SmallButton("プラグイン", kind: .quiet, symbol: "puzzlepiece.extension") {
+                        Task { @MainActor in await state.openPlugins() }
+                    }
+                    Spacer(minLength: 0)
+                }
             }
         }
     }
