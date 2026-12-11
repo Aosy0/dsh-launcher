@@ -62,29 +62,46 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 1. GitHub の Actions → `release` → **Run workflow** を開く
 2. Branch: `main` を選ぶ（それ以外はワークフローが拒否する）
 3. version: 空なら csproj の patch を1つ上げる。`0.1.24` のように指定もできる（`v` は不要）
-4. dry_run: チェックするとバージョン計算だけ行い、コミット・タグ・Release を作らない
+4. dry_run: チェックするとバージョン計算だけ行い、ブランチ・PR・タグ・Release を作らない
 5. **Run workflow** を押す
 
 実行内容:
 
-- `main` を checkout し、`<Version>` を更新して `chore(release): vX.Y.Z をリリースする` を
-  `main` にコミットする
-- `vX.Y.Z` タグを作成して push する。同じ実行内でビルドするため、タグ push で別の
-  ワークフローは起動しない
+- `main` を checkout し、`release/vX.Y.Z-<run_id>` ブランチで `<Version>` を更新して
+  `chore(release): vX.Y.Z をリリースする` をコミットする
+- `main` への PR を作成し、`gh pr merge --merge` で自動マージする（main は PR 必須の
+  ruleset があるため、Actions から main へ直接 push しない）
+- マージコミットに `vX.Y.Z` タグを作成して push する。同じ実行内でビルドするため、タグ push で
+  別のワークフローは起動しない
+- PR を自動マージできない場合（承認やチェックが追加された場合など）は PR を残して失敗する。
+  その場合は PR を手でマージし、`git fetch origin main && git tag vX.Y.Z origin/main &&
+  git push origin vX.Y.Z` でタグを push すると、従来のタグ push 経路でリリースできる
 - 自己完結 exe、framework-dependent exe、`install.ps1`、`SHA256SUMS.txt` を作り、
   Release を作成して `.github/release-header.md` を本文の先頭に置く
 - `dist\dshl.exe` はこの経路では更新しない。配布物は Release のアセット。必要なときだけ
   手元で publish する（下記）
-- `main` にブランチ保護を入れる場合は、GitHub Actions からの push を許可する設定が必要
-  （現状は保護なし）
+- Run workflow は `github-actions[bot]` 名義で PR を作る。PR のコミットは bot に attribution
+  されるため、`Protect main` の「unattributed changes の追加承認」は要求されない（確認済み）。
+  将来 ruleset を変えて承認必須にした場合は、上記のとおり PR を残して失敗する
+- この経路は GitHub Actions の `GITHUB_TOKEN` で PR を作成・マージする。リポジトリ設定
+  「Allow GitHub Actions to create and approve pull requests」を有効にしておく
+  （`gh api -X PUT repos/Aosy0/dsh-launcher/actions/permissions/workflow
+  -F can_approve_pull_request_reviews=true`）。無効な場合は PR 作成で失敗する
 
 ### 手元からタグを push してリリースする（従来の手順）
 
 1. `src/DshLauncher/DshLauncher.csproj` の `<Version>` を上げる（例 `0.1.24`）
 2. ビルドして `dist\dshl.exe` を更新し、必要なら Mac でも `mac/build.sh` を実行して zip を作る。
    README / このファイルを更新
-3. コミットして push: `git add -- src/DshLauncher/DshLauncher.csproj dist/dshl.exe README.md docs/DEVELOPMENT.md; git commit -m "chore(release): v0.1.24 をリリースする"; git push origin main`
-4. タグを作って push: `git tag v0.1.24; git push origin v0.1.24`
+3. リリースブランチを作って PR にし、main へマージする（main は PR 必須）:
+   `git switch -c release/v0.1.24`
+   `git add -- src/DshLauncher/DshLauncher.csproj dist/dshl.exe README.md docs/DEVELOPMENT.md`
+   `git commit -m "chore(release): v0.1.24 をリリースする"`
+   `git push -u origin release/v0.1.24`
+   `gh pr create --base main --head release/v0.1.24 --fill`
+   `gh pr merge --merge`
+4. main のマージコミットにタグを付けて push:
+   `git fetch origin main; git tag v0.1.24 origin/main; git push origin v0.1.24`
 5. Actions が自動で実行される:
    - 自己完結の単一 exe `dshl-<ver>-win-x64.exe`（約 70MB、.NET 不要）
    - framework-dependent `dshl-<ver>-win-x64-framework-dependent.exe`（約 0.5MB）
