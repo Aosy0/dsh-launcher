@@ -489,7 +489,38 @@ port_open() {
   if command -v netstat >/dev/null 2>&1; then netstat -ltn 2>/dev/null | grep -q ":$PORT "; return $?; fi
   return 1
 }
+# A machine that runs dsh from its own systemd user unit owns start/stop: a pidfile
+# never exists there, so the legacy path would report "stopped" for a live service
+# and spawn a second dsh that dies on the busy port.
+systemd_unit() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  for u in $(systemctl --user list-units --type=service --all --no-legend --no-pager 2>/dev/null | awk '{print $1}'); do
+    case "$(systemctl --user show -p ExecStart --value "$u" 2>/dev/null)" in
+      *"--port $PORT "*|*"--port=$PORT "*|*"--port $PORT;"*|*"--port=$PORT;"*) printf '%s\n' "$u"; return 0 ;;
+    esac
+  done
+  return 1
+}
+unit_pid() { systemctl --user show -p MainPID --value "$1" 2>/dev/null; }
+unit_active() { [ "$(systemctl --user is-active "$1" 2>/dev/null)" = active ]; }
 do_start() {
+  if u=$(systemd_unit); then
+    unit_active "$u" || systemctl --user start "$u" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 90 ]; do
+      if port_open; then
+        p=$(unit_pid "$u")
+        case "$p" in
+          ''|0) printf '{"state":"running","port":%s}\n' "$PORT" ;;
+          *) printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT" ;;
+        esac
+        return 0
+      fi
+      sleep 1; i=$((i+1))
+    done
+    printf '{"state":"error","reason":"timeout waiting for %s (port %s)"}\n' "$u" "$PORT"
+    return 1
+  fi
   if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; return 0; fi
   d=$(find_dsh) || { printf '{"state":"needs-setup","reason":"dsh not found","port":%s}\n' "$PORT"; return 4; }
   mkdir -p "$DIR" || return 1
@@ -514,6 +545,14 @@ do_start() {
   return 1
 }
 do_stop() {
+  if u=$(systemd_unit); then
+    systemctl --user stop "$u" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 30 ]; do port_open || break; sleep 1; i=$((i+1)); done
+    rm -f "$PIDF"
+    printf '{"state":"stopped","port":%s}\n' "$PORT"
+    return 0
+  fi
   if p=$(running_pid); then
     kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
     sleep 2
@@ -522,9 +561,20 @@ do_stop() {
   rm -f "$PIDF"
   printf '{"state":"stopped","port":%s}\n' "$PORT"
 }
+do_status() {
+  if u=$(systemd_unit) && unit_active "$u"; then
+    p=$(unit_pid "$u")
+    case "$p" in
+      ''|0) ;;
+      *) printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; return 0 ;;
+    esac
+  fi
+  if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; return 0; fi
+  if port_open; then printf '{"state":"running","port":%s}\n' "$PORT"; return 0; fi
+  printf '{"state":"stopped","port":%s}\n' "$PORT"
+}
 case "${1:-status}" in
-  status)
-    if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; else printf '{"state":"stopped","port":%s}\n' "$PORT"; fi ;;
+  status) do_status ;;
   start) do_start ;;
   stop) do_stop ;;
   restart) do_stop >/dev/null 2>&1; do_start ;;
@@ -597,8 +647,6 @@ switch ($Verb) {
 }
 """;
 }
-
-
 
 
 
