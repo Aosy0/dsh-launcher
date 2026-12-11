@@ -149,7 +149,7 @@ jobs:
 
           pr_url=$(gh pr create --base main --head "$BRANCH" \
             --title "chore(release): $TAG をリリースする" \
-            --body "リリース $TAG のバージョン更新です。マージ後に $TAG タグを作成して配布物をビルドします。")
+            --body "リリース $TAG のバージョン更新です。マージ後に $TAG タグを作成して配布物をビルドします。\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)")
           echo "pull request: $pr_url"
 
           for attempt in $(seq 1 60); do
