@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import Foundation
 import SwiftUI
 
@@ -13,8 +12,9 @@ enum CLI {
         var install = false
         var open = false
         var copy = false
-        var tunnel = false
         var check = false
+        var tunnel = false
+        var pluginsUpdate = false
         var config: String?
         var lines = 50
         var positionals: [String] = []
@@ -39,8 +39,9 @@ enum CLI {
             case "--install": options.install = true
             case "--open": options.open = true
             case "--copy": options.copy = true
-            case "--tunnel": options.tunnel = true
             case "--check": options.check = true
+            case "--tunnel": options.tunnel = true
+            case "--update": options.pluginsUpdate = true
             case "-h", "--help":
                 printHelp()
                 return 0
@@ -164,8 +165,11 @@ enum CLI {
             // Handled by the dispatcher before CLI.run.
             code = 0
         case "update":
-            fail("macOS 版の自動更新は未対応です（ビルドし直してください）")
-            code = 2
+            code = await updateLauncher(options: options)
+        case "dsh-update":
+            code = await dshUpdate(config: &config, options: options, target: target)
+        case "plugins":
+            code = await plugins(config: &config, options: options, target: target)
         default:
             fail("unknown command: \(command)")
             printHelp()
@@ -411,6 +415,11 @@ enum CLI {
             return 0
         }
 
+        let auth = await PwaAuth.ensure(local, info)
+        guard auth.0 else {
+            fail(auth.1)
+            return 1
+        }
         let opened = await BrowserApp.open(local)
         if options.json {
             print(JsonTool.encode(PwaOpenJSON(
@@ -420,21 +429,194 @@ enum CLI {
                 name: opened.appName,
                 browser: opened.browser,
                 command: commandLine,
-                message: opened.message ?? ""
+                message: auth.1.isEmpty ? (opened.message ?? "") : auth.1
             )))
         } else {
+            if !auth.1.isEmpty { print(auth.1) }
             print(opened.message ?? (opened.installed ? "opened" : "ブラウザで開きました"))
         }
         return opened.installed ? 0 : 0
     }
 
-    private static func authURL(machine: Machine, options: Options) async -> Int32 {
-        let remote = !machine.isLocal
-        if remote && !options.tunnel {
-            fail("リモートの認証 URL は --tunnel を付けて発行してください（URL を使う間トンネルを維持します）。")
+    // MARK: Launcher / DSH / plugins
+
+    private static func updateLauncher(options: Options) async -> Int32 {
+        let info = await Updater.check()
+        if options.json {
+            print(JsonTool.encode(LauncherUpdateJSON(
+                current: info.currentVersion,
+                latest: info.targetVersion,
+                isNewer: info.isNewer,
+                asset: info.assetName,
+                notes: info.notes,
+                error: info.error
+            )))
+        } else if let error = info.error {
+            fail(error)
+        } else if info.isNewer {
+            print("現在 v\(info.currentVersion) / 最新 v\(info.targetVersion)")
+            if let asset = info.assetName { print("配布物: \(asset)") }
+        } else {
+            print("最新です（v\(info.currentVersion)）")
+        }
+        if let error = info.error {
+            return options.json ? 0 : 1
+        }
+        if options.check || !info.isNewer {
+            return info.isNewer ? 0 : 2
+        }
+        if options.dryRun {
+            print("would install \(info.assetName ?? info.targetVersion)")
+            return 0
+        }
+        guard options.yes else {
+            print("更新するには --yes を付けてください。")
+            return 2
+        }
+        let result = await Updater.install(info) { line in
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        if result.0 {
+            print("v\(info.targetVersion) に更新します。アプリを再起動します。")
+            return 0
+        }
+        fail(result.1)
+        return 1
+    }
+
+    private static func dshUpdate(
+        config: inout LauncherConfig,
+        options: Options,
+        target: String?
+    ) async -> Int32 {
+        guard let local = config.localMachine else {
+            fail("local machine is not configured")
             return 1
         }
+        if let target, config.find(target)?.isLocal == false {
+            fail("DSH 本体の更新はローカルのみ対応しています")
+            return 1
+        }
+        let info = await DshUpdater.check()
+        if options.json {
+            print(JsonTool.encode(DshUpdateJSON(
+                current: info.currentVersion,
+                target: info.targetVersion,
+                channel: info.channel,
+                isNewer: info.isNewer,
+                error: info.error
+            )))
+        } else if let error = info.error {
+            fail(error)
+        } else {
+            print("現在 \(info.currentVersion) / 最新 \(info.targetVersion)（\(info.channel)）")
+        }
+        if let error = info.error {
+            return options.json ? 0 : 1
+        }
+        if options.check || !info.isNewer {
+            return info.isNewer ? 0 : 2
+        }
+        if options.dryRun {
+            print("would run: npm install -g @deepseek-ai/dsh@\(info.targetVersion)")
+            return 0
+        }
+        guard options.yes else {
+            print("更新するには --yes を付けてください。")
+            return 2
+        }
+        let wasRunning = Ports.listenerPID(local.port) != nil
+        if wasRunning {
+            let stopped = await LocalMachine.stop(local)
+            guard stopped.0 else {
+                fail(stopped.1)
+                return 1
+            }
+        }
+        let result = await DshUpdater.install(info) { line in
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        if !result.0 && wasRunning {
+            _ = await LocalMachine.start(local)
+        }
+        if result.0 && wasRunning {
+            let started = await LocalMachine.start(local)
+            if !started.0 {
+                fail("DSH は更新しましたが起動に失敗しました: \(started.1)")
+                return 1
+            }
+        }
+        if result.0 {
+            print("DSH を \(info.targetVersion) に更新しました。")
+            return 0
+        }
+        fail(result.1)
+        return 1
+    }
 
+    private static func plugins(
+        config: inout LauncherConfig,
+        options: Options,
+        target: String?
+    ) async -> Int32 {
+        let machine: Machine?
+        if let target, !target.isEmpty {
+            machine = config.find(target)
+        } else {
+            machine = config.localMachine
+        }
+        guard let machine else {
+            fail("machine not found")
+            return 1
+        }
+        let report = await Plugins.report(machine: machine)
+        if options.json {
+            print(JsonTool.encode(report))
+        } else if let error = report.error {
+            fail(error)
+        } else if report.packages.isEmpty {
+            print("プラグインはありません（\(report.profile)）")
+        } else {
+            for entry in report.packages {
+                let state: String
+                if entry.pinned {
+                    state = "固定"
+                } else if entry.outdated, let latest = entry.latest {
+                    state = "→ \(latest)"
+                } else if entry.error != nil {
+                    state = "確認できません"
+                } else {
+                    state = "最新"
+                }
+                print("\(entry.name)  \(entry.version ?? "未導入")  \(state)")
+            }
+        }
+        if let error = report.error {
+            return options.json ? 0 : 1
+        }
+        if !options.pluginsUpdate {
+            return 0
+        }
+        guard options.yes else {
+            print("更新するには --yes を付けてください。")
+            return 2
+        }
+        let result = await Plugins.update(report.packages, machine: machine) { line in
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        if result.0 {
+            print(result.1 + "。DSH を再起動すると反映されます。")
+            return 0
+        }
+        fail(result.1)
+        return 1
+    }
+
+    private static func authURL(machine: Machine, options: Options) async -> Int32 {
+        if machine.kind == .ssh && !options.tunnel {
+            fail("リモートの認証 URL は --tunnel を付けて発行してください（この PC の SSH トンネル経由で有効です）")
+            return 1
+        }
         let result = await AuthURL.issue(for: machine)
         if result.ok {
             if options.copy, let url = result.url {
@@ -452,6 +634,7 @@ enum CLI {
                 localUrl: result.localUrl,
                 externalUrl: result.externalUrl,
                 pid: result.pid,
+                viaTunnel: result.viaTunnel,
                 message: result.message
             )))
         } else if result.ok, let url = result.url {
@@ -459,46 +642,14 @@ enum CLI {
         } else {
             fail(result.message)
         }
-
-        guard result.ok else {
-            if remote { SshTunnels.dispose(machine.id) }
-            return 1
-        }
-        return remote ? holdTunnel(machine: machine) : 0
-    }
-
-    /// Keep the SSH forward alive so the printed loopback URL stays usable, like the
-    /// Windows CLI's --tunnel mode.
-    private static func holdTunnel(machine: Machine) -> Int32 {
-        FileHandle.standardError.write(
-            Data("dshl: SSH トンネルを維持しています。Ctrl+C で終了します。\n".utf8)
-        )
-
-        let stop = DispatchSemaphore(value: 0)
-        signal(SIGINT, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        let queue = DispatchQueue.global(qos: .utility)
-        var sources: [DispatchSourceSignal] = []
-        for sig in [SIGINT, SIGTERM] {
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
-            source.setEventHandler { stop.signal() }
-            source.resume()
-            sources.append(source)
-        }
-        defer {
-            for source in sources { source.cancel() }
-        }
-
-        while true {
-            if stop.wait(timeout: .now() + 0.5) == .success { break }
-            if !SshTunnels.isAlive(machine.id) {
-                SshTunnels.dispose(machine.id)
-                fail("SSH トンネルが切れました。")
-                return 1
+        if result.ok && options.tunnel {
+            FileHandle.standardError.write(Data("SSH トンネルを維持しています。Ctrl-C で終了します。\n".utf8))
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_600_000_000_000)
             }
+            SshTunnels.disposeAll()
         }
-        SshTunnels.dispose(machine.id)
-        return 0
+        return result.ok ? 0 : 1
     }
 
     // MARK: Snapshot (development aid)
@@ -589,7 +740,13 @@ enum CLI {
                                         this Mac's DSH as an installed web app
           dshl auth-url [machine] [--tunnel] [--copy] [--open] [--json]
                                         issue the ?token= URL for a new browser
-                                        remote needs --tunnel; it stays until Ctrl+C
+                                        (remote needs --tunnel; keeps it alive)
+          dshl update [--check] [--yes] [--json]
+                                        update this launcher from GitHub Releases
+          dshl dsh-update [--check] [--yes] [--dry-run] [--json]
+                                        update DSH itself via npm
+          dshl plugins [machine] [--update [--yes]] [--json]
+                                        show or update this Mac's profile plugins
           dshl gui [--config <path>]    open the launcher window
           --config <path>               use a different hosts.json
 
@@ -678,5 +835,23 @@ private struct AuthURLJSON: Encodable {
     var localUrl: String?
     var externalUrl: String?
     var pid: Int?
+    var viaTunnel: Bool
     var message: String
+}
+
+private struct LauncherUpdateJSON: Encodable {
+    var current: String
+    var latest: String
+    var isNewer: Bool
+    var asset: String?
+    var notes: String
+    var error: String?
+}
+
+private struct DshUpdateJSON: Encodable {
+    var current: String
+    var target: String
+    var channel: String
+    var isNewer: Bool
+    var error: String?
 }

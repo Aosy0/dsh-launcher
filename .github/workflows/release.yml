@@ -1,22 +1,192 @@
 name: release
 
-# Builds the Windows executables and publishes them to GitHub Releases.
-# Push a tag that matches <Version> in src/DshLauncher/DshLauncher.csproj:
-#   git tag v0.1.11 && git push origin v0.1.11
+# Builds the Windows executables and the macOS app, then publishes them to
+# GitHub Releases.
+#
+# - Tag push: `git tag v0.1.24 && git push origin v0.1.24`
+# - Manual: Actions -> release -> Run workflow. The version is computed from
+#   src/DshLauncher/DshLauncher.csproj (empty input bumps the patch number),
+#   committed to a release branch, merged through a pull request, tagged,
+#   built, and published in one run. main is protected by a PR-required
+#   ruleset, so the workflow creates and merges the PR with GITHUB_TOKEN.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "リリースするバージョン（例: 0.1.24）。空なら現在の patch を1つ上げる"
+        required: false
+        type: string
+      dry_run:
+        description: "バージョン計算だけ行い、コミット・タグ・Release を作らない"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      tag: ${{ steps.compute.outputs.tag }}
+      sha: ${{ steps.publish.outputs.sha }}
+      dry_run: ${{ steps.compute.outputs.dry_run }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify dispatch from main
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_NAME" != "main" ]; then
+            echo "::error::Run workflow は main ブランチから実行してください（選択: $REF_NAME）"
+            exit 1
+          fi
+
+      - name: Compute next version
+        id: compute
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          current=$(grep -oP '(?<=<Version>)[^<]+' src/DshLauncher/DshLauncher.csproj | head -1 || true)
+          if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::src/DshLauncher/DshLauncher.csproj の <Version> を読めません: '$current'"
+            exit 1
+          fi
+
+          requested=$(printf '%s' "${INPUT_VERSION:-}" | tr -d '[:space:]' | sed 's/^v//')
+          if [ -n "$requested" ]; then
+            version="$requested"
+          else
+            IFS=. read -r major minor patch <<< "$current"
+            version="$major.$minor.$((patch + 1))"
+          fi
+
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::バージョンは X.Y.Z 形式で指定してください: '$version'"
+            exit 1
+          fi
+          if [ "$version" = "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
+            echo "::error::現在の $current より大きいバージョンを指定してください: $version"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null ||
+             git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::タグ v$version は既に存在します"
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "release version: $version (current: $current, dry_run: $DRY_RUN)"
+
+      - name: Update csproj
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          VERSION: ${{ steps.compute.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path("src/DshLauncher/DshLauncher.csproj")
+          text = path.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r"<Version>[^<]*</Version>",
+              f"<Version>{os.environ['VERSION']}</Version>",
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("Version element not found")
+          path.write_text(updated, encoding="utf-8")
+          PY
+
+      - name: Create release pull request and merge
+        id: publish
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.compute.outputs.version }}
+          TAG: ${{ steps.compute.outputs.tag }}
+          BRANCH: release/v${{ steps.compute.outputs.version }}-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -- src/DshLauncher/DshLauncher.csproj
+          if git diff --cached --quiet; then
+            echo "::error::csproj に変更がありません"
+            exit 1
+          fi
+          git commit -m "chore(release): $TAG をリリースする"
+          git push origin "$BRANCH"
+
+          pr_url=$(gh pr create --base main --head "$BRANCH" \
+            --title "chore(release): $TAG をリリースする" \
+            --body "リリース $TAG のバージョン更新です。マージ後に $TAG タグを作成して配布物をビルドします。\n\n[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)")
+          echo "pull request: $pr_url"
+
+          for attempt in $(seq 1 60); do
+            if [ "$(gh pr view "$pr_url" --json state --jq .state)" = "MERGED" ]; then
+              break
+            fi
+            if [ "$(gh pr view "$pr_url" --json mergeable --jq .mergeable)" = "MERGEABLE" ]; then
+              if gh pr merge "$pr_url" --merge --delete-branch; then
+                continue
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "$(gh pr view "$pr_url" --json state --jq .state)" != "MERGED" ]; then
+            echo "::error::リリース PR を自動マージできませんでした: $pr_url"
+            exit 1
+          fi
+
+          sha=$(gh pr view "$pr_url" --json mergeCommit --jq .mergeCommit.oid)
+          git fetch origin main
+          git tag "$TAG" "$sha"
+          git push origin "refs/tags/$TAG"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: prepare
+    if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
     runs-on: windows-latest
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -26,7 +196,8 @@ jobs:
       - name: Check tag matches project version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          if (-not $env:TAG) { throw "release tag is empty" }
+          $tag = $env:TAG
           [xml]$project = Get-Content src/DshLauncher/DshLauncher.csproj
           $version = $project.Project.PropertyGroup.Version
           if ($tag -ne "v$version") {
@@ -53,7 +224,7 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o out/full
 
-      - name: Collect release assets
+      - name: Collect Windows assets
         shell: pwsh
         run: |
           $version = $env:VERSION
@@ -61,37 +232,110 @@ jobs:
           Copy-Item out/full/dshl.exe "assets/dshl-$version-win-x64.exe"
           Copy-Item out/portable/dshl.exe "assets/dshl-$version-win-x64-framework-dependent.exe"
           Copy-Item install.ps1 assets/install.ps1
-
-          $sums = Get-ChildItem assets -File |
-            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
-            Sort-Object Name |
-            ForEach-Object {
-              "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-            }
-          $sums | Set-Content assets/SHA256SUMS.txt -Encoding ascii
-
           Get-ChildItem assets | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } | Format-Table -AutoSize
 
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: assets/*
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
+    runs-on: macos-14
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
+
+      - name: Check tag matches project version
+        shell: bash
+        run: |
+          tag="$TAG"
+          version="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' src/DshLauncher/DshLauncher.csproj | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$version" ] || [ "$tag" != "v$version" ]; then
+            echo "tag $tag does not match <Version>$version</Version>" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build macOS app
+        working-directory: mac
+        run: |
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Verify bundle version
+        shell: bash
+        run: |
+          app="mac/dist/DSH Launcher.app"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$version" != "$VERSION" ]; then
+            echo "bundle version $version != $VERSION" >&2
+            exit 1
+          fi
+          ls -lh mac/dist
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: mac/dist/DSHLauncher-*-mac-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, windows, macos]
+    if: always() && needs.windows.result == 'success' && needs.macos.result == 'success' && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: assets
+
+      - name: Download macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: assets
+
+      - name: Create checksums
+        shell: bash
+        run: |
+          cd assets
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+            | sort \
+            | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem assets -File | Select-Object -ExpandProperty FullName
-          gh release create "${{ github.ref_name }}" @files `
-            --title "${{ github.ref_name }}" `
+          gh release create "$TAG" assets/* \
+            --title "$TAG" \
             --generate-notes
 
       - name: Prepend unofficial-tool header
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $header = Get-Content .github/release-header.md -Raw
-          $generated = gh release view $tag --json body --jq '.body'
-          $body = $header + "`n`n" + $generated
-          $body | Set-Content -Path release-body.md -Encoding utf8
-          gh release edit $tag --notes-file release-body.md
-
-
+          header="$(cat .github/release-header.md)"
+          generated="$(gh release view "$TAG" --json body --jq '.body')"
+          printf '%s\n\n%s\n' "$header" "$generated" > release-body.md
+          gh release edit "$TAG" --notes-file release-body.md

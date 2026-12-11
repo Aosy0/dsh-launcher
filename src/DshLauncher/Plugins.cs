@@ -383,8 +383,9 @@ internal static class Plugins
 
         var posix = string.Join("\n", new[]
         {
-            "PATH=\"$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:$PATH\"",
-            $"dsh {args}",
+            Ssh.PosixPath,
+            "d=$(command -v dsh) || { echo 'dsh not found on this machine (check the remote PATH)' >&2; exit 127; }",
+            $"\"$d\" {args}",
             "exit $?",
         });
         var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 300, posix).ConfigureAwait(false);

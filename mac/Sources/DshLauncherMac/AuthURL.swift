@@ -31,12 +31,13 @@ enum AuthURL {
 
     // MARK: - Issue
 
-    /// Issues the URL for a running DSH, or explains why it cannot.
+    /// Issues the URL for a running local DSH, or for a remote one through a
+    /// launcher-owned SSH tunnel, or explains why it cannot.
     static func issue(for machine: Machine) async -> AuthURLResult {
-        machine.isLocal ? await issueLocal(machine) : await issueRemote(machine)
-    }
+        if machine.kind == .ssh {
+            return await issueRemote(machine)
+        }
 
-    private static func issueLocal(_ machine: Machine) async -> AuthURLResult {
         guard let pid = Ports.listenerPID(machine.port) else {
             return failure("DSH が停止しています。起動してから発行してください。")
         }
@@ -57,13 +58,7 @@ enum AuthURL {
                 let verdict = await probe(port: machine.port, token: token)
                 switch verdict {
                 case .accepted:
-                    return build(
-                        machine: machine,
-                        printed: printed,
-                        token: token,
-                        localBase: "http://127.0.0.1:\(machine.port)/",
-                        pid: pid
-                    )
+                    return build(machine: machine, printed: printed, token: token, pid: pid)
                 case .rejected:
                     if index == 0 { newestRejected = true }
                 case .unreachable:
@@ -99,106 +94,73 @@ enum AuthURL {
         )
     }
 
-    // MARK: - Remote
-
     private static func issueRemote(_ machine: Machine) async -> AuthURLResult {
-        let tunnel = await SshTunnels.ensure(machine)
-        guard tunnel.ok else { return failure(tunnel.message) }
+        let (tunnel, message) = await SshTunnels.ensure(machine)
+        guard let tunnel else { return failure(message) }
 
-        let lines = await remoteLogLines(machine)
-        let candidates = candidates(from: lines)
-        guard !candidates.isEmpty else {
+        let deadline = Date().addingTimeInterval(startupGrace)
+        var sawStartupLine = false
+        var sawToken = false
+        var newestRejected = false
+
+        while true {
+            let lines = await RemoteMachine.tail(machine, lines: 200)
+            for (index, printed) in candidates(lines: lines).enumerated() {
+                sawStartupLine = true
+                if Date() >= deadline { break }
+                guard let token = token(of: printed) else { continue }
+                sawToken = true
+                let verdict = await probe(port: tunnel.localPort, token: token)
+                switch verdict {
+                case .accepted:
+                    return build(
+                        machine: machine,
+                        printed: printed,
+                        token: token,
+                        pid: nil,
+                        port: tunnel.localPort,
+                        viaTunnel: true
+                    )
+                case .rejected:
+                    if index == 0 { newestRejected = true }
+                case .unreachable:
+                    if index == 0 { newestRejected = false }
+                }
+            }
+
+            if Date() >= deadline { break }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled { break }
+        }
+
+        if newestRejected {
+            return failure("起動時の認証 URL は古くなっています。ランチャーから再起動すると新しい URL を発行できます。")
+        }
+        if sawToken {
             return failure(
-                "リモートの起動ログに dsh web: …?token=… がありません。"
-                    + "ランチャーのヘルパー経由で起動しているか確認してください。"
+                "認証 URL を検証できませんでした。\(machine.name) のポート \(machine.port) の応答を待ちましたが"
+                    + "タイムアウトしました（接続先で DSH が起動しているか確認してください）。"
             )
         }
-
-        let base = "http://127.0.0.1:\(tunnel.port)/"
-        var sawRejection = false
-        for printed in candidates {
-            guard let token = token(of: printed) else { continue }
-            switch await probe(base: base, token: token) {
-            case .accepted:
-                return build(
-                    machine: machine,
-                    printed: printed,
-                    token: token,
-                    localBase: base,
-                    pid: nil
-                )
-            case .rejected:
-                sawRejection = true
-            case .unreachable:
-                break
-            }
-        }
-
-        if sawRejection {
+        if sawStartupLine {
             return failure(
-                "起動時の認証 URL は古くなっています。"
-                    + "ランチャーからリモートの DSH を再起動すると新しい URL を発行できます。"
+                "認証 URL を取得できませんでした。\(machine.name) の起動ログの `dsh web:` 行に token がありません。"
             )
         }
-        return failure("リモートの DSH に接続できませんでした。マシンで DSH が起動しているか確認してください。")
-    }
-
-    /// dsh web: lines from the remote helper log and from the machine's own launcher
-    /// logs. A DSH started by the machine itself (systemd user unit, boot script) keeps
-    /// its one-time token in the latter, so both are needed.
-    private static func remoteLogLines(_ machine: Machine) async -> [String] {
-        if machine.platform.lowercased() == "windows" {
-            let script = """
-            $paths = @()
-            $h = Join-Path $env:USERPROFILE '.dsh\\dshl\\dsh-\(machine.port).log'
-            if (Test-Path $h) { $paths += $h }
-            $d = Join-Path $env:APPDATA 'DshLauncher\\logs'
-            if (Test-Path $d) {
-              $paths += Get-ChildItem $d -Filter *.log | Sort-Object LastWriteTime |
-                ForEach-Object { $_.FullName }
-            }
-            foreach ($p in $paths) {
-              Get-Content $p -Tail 2000 -ErrorAction SilentlyContinue |
-                Select-String 'dsh web:' | ForEach-Object { $_.Line }
-            }
-            """
-            let result = await SshTransport.runPowerShell(
-                alias: machine.sshDestination,
-                script: script,
-                timeout: 60
-            )
-            guard result.exit == 0 else { return [] }
-            return splitLines(result.stdout)
-        }
-
-        let command = "find \"$HOME/.dsh/dshl\" \"$HOME/.dsh/logs\" "
-            + "\"$HOME/Library/Application Support/DshLauncher/logs\" "
-            + "-maxdepth 1 -name '*.log' -exec grep -h 'dsh web:' {} + 2>/dev/null; true"
-        let result = await SshTransport.run(
-            alias: machine.sshDestination,
-            command: command,
-            timeout: 60
+        return failure(
+            "認証 URL を取得できませんでした。\(machine.name) の起動ログに `dsh web: …?token=…` がありません"
+                + "（ランチャー経由で起動すると取得できます）。"
         )
-        if result.exit == -2 { return [] }
-        return splitLines(result.stdout)
-    }
-
-    private static func splitLines(_ text: String) -> [String] {
-        text
-            .replacingOccurrences(of: "\r", with: "")
-            .components(separatedBy: "\n")
-            .filter { !$0.isEmpty }
     }
 
     // MARK: - Log candidates
 
-    /// Startup URLs in the local log, newest first and de-duplicated.
+    /// Startup URLs in the log, newest first and de-duplicated.
     private static func candidates(_ machine: Machine) -> [URL] {
-        candidates(from: readLogLines(Paths.logPath(machine.id)))
+        candidates(lines: readLogLines(Paths.logPath(machine.id)))
     }
 
-    /// Startup URLs in the given lines, newest first and de-duplicated.
-    private static func candidates(from lines: [String]) -> [URL] {
+    private static func candidates(lines: [String]) -> [URL] {
         guard let regex = startupLine else { return [] }
 
         var urls: [URL] = []
@@ -263,11 +225,7 @@ enum AuthURL {
     /// stale token look valid, because the server also redirects a request that already
     /// carries one. A 200 is rejected as well for the same reason.
     private static func probe(port: Int, token: String) async -> ProbeResult {
-        await probe(base: "http://127.0.0.1:\(port)/", token: token)
-    }
-
-    private static func probe(base: String, token: String) async -> ProbeResult {
-        guard let probeURL = withToken(base, token: token)
+        guard let probeURL = withToken("http://127.0.0.1:\(port)/", token: token)
             .flatMap({ URL(string: $0) }) else {
             return .unreachable
         }
@@ -332,20 +290,24 @@ enum AuthURL {
         machine: Machine,
         printed: URL,
         token: String,
-        localBase: String,
-        pid: Int?
+        pid: Int?,
+        port: Int? = nil,
+        viaTunnel: Bool = false
     ) -> AuthURLResult {
-        let localURL = withToken(localBase, token: token) ?? localBase
+        let loopback = "http://127.0.0.1:\(port ?? machine.port)/"
+        let localURL = withToken(loopback, token: token) ?? loopback
 
         var externalBase: String?
-        if let configured = machine.url?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !configured.isEmpty,
-           let url = URL(string: configured),
-           isWeb(url) {
-            externalBase = configured
-        }
-        if externalBase == nil, isWeb(printed), !isLoopback(printed) {
-            externalBase = printed.absoluteString
+        if !viaTunnel {
+            if let configured = machine.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !configured.isEmpty,
+               let url = URL(string: configured),
+               isWeb(url) {
+                externalBase = configured
+            }
+            if externalBase == nil, isWeb(printed), !isLoopback(printed) {
+                externalBase = printed.absoluteString
+            }
         }
 
         let externalURL = externalBase.flatMap { withToken($0, token: token) }
@@ -355,7 +317,8 @@ enum AuthURL {
             localUrl: localURL,
             externalUrl: externalURL,
             pid: pid,
-            message: ""
+            message: "",
+            viaTunnel: viaTunnel
         )
     }
 

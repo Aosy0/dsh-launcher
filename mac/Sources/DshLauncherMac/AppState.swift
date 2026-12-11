@@ -14,22 +14,32 @@ final class AppState: ObservableObject {
     @Published var confirm: ConfirmRequest?
     @Published var logView: LogViewState?
     @Published var authURL: AuthURLResult?
-    @Published var authURLMachine: Machine?
     @Published var pwaInfo: PwaInfo?
     @Published var setupOutcome: SetupOutcome?
     @Published var errorMessage: String?
     @Published var toast: String?
     @Published var showAddMachine: Bool = false
     @Published var renameTarget: Machine?
+    @Published var updateCheck: UpdateInfo?
+    @Published var updatePrompt: UpdateInfo?
+    @Published var updateBusy: Bool = false
+    @Published var updateProgress: String?
+    @Published var dshInfo: DshVersionInfo?
+    @Published var dshPrompt: DshVersionInfo?
+    @Published var dshBusy: Bool = false
+    @Published var pluginReport: PluginReport?
+    @Published var pluginsBusy: Bool = false
+    @Published var showPlugins: Bool = false
 
     let configPath: String?
     var onNeedsWindow: (() -> Void)?
 
-    private var authURLInFlight = false
     private var pollTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var lastLoggedSummary = ""
+    private var lastUpdateCheck: Date?
+    private var lastDshCheck: Date?
 
     init(configPath: String? = nil) {
         self.configPath = configPath
@@ -56,14 +66,6 @@ final class AppState: ObservableObject {
 
     var localMachine: Machine? {
         config.machines.first { $0.kind == .local }
-    }
-
-    /// The machine shown in the main window; falls back to the local one.
-    var selectedMachine: Machine? {
-        if let id = selectedId, let found = machines.first(where: { $0.id == id }) {
-            return found
-        }
-        return localMachine
     }
 
     func machine(id: String) -> Machine? {
@@ -100,6 +102,7 @@ final class AppState: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshAll()
+                self.maybeCheckUpdates()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -110,6 +113,7 @@ final class AppState: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
+        maybeCheckUpdates()
     }
 
     func stopPolling() {
@@ -151,6 +155,7 @@ final class AppState: ObservableObject {
                 .joined(separator: ",")
             Log.write("status: \(statusLine) [\(detail)]")
         }
+        maybeCheckUpdates()
     }
 
     func refresh(_ machine: Machine) async {
@@ -306,20 +311,154 @@ final class AppState: ObservableObject {
 
     // MARK: Auth URL
 
+    // MARK: Updates
+
+    func checkLauncherUpdate(manual: Bool = false) async {
+        guard !updateBusy else { return }
+        updateBusy = true
+        defer { updateBusy = false }
+        let info = await Updater.check()
+        updateCheck = info
+        lastUpdateCheck = Date()
+        Log.write("launcher update current=\(info.currentVersion) latest=\(info.targetVersion) newer=\(info.isNewer) error=\(info.error ?? "-")")
+        if manual {
+            if let error = info.error {
+                errorMessage = error
+            } else if info.isNewer {
+                showToast("v\(info.targetVersion) に更新できます")
+            } else {
+                showToast("最新版です（v\(info.currentVersion)）")
+            }
+        }
+    }
+
+    func installLauncherUpdate() async {
+        guard let info = updatePrompt else { return }
+        updatePrompt = nil
+        guard info.isNewer else { return }
+        updateBusy = true
+        updateProgress = "更新を準備しています…"
+        defer {
+            updateBusy = false
+            updateProgress = nil
+        }
+        let result = await Updater.install(info) { [weak self] line in
+            Task { @MainActor in self?.updateProgress = line }
+        }
+        Log.write("launcher update install ok=\(result.0) message=\(result.1)")
+        if result.0 {
+            showToast("v\(info.targetVersion) に更新します。再起動します…")
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            NSApplication.shared.terminate(nil)
+        } else {
+            errorMessage = result.1
+        }
+    }
+
+    func checkDsh(manual: Bool = false) async {
+        guard !dshBusy else { return }
+        dshBusy = true
+        defer { dshBusy = false }
+        let info = await Task.detached(priority: .utility) {
+            await DshUpdater.check()
+        }.value
+        dshInfo = info
+        lastDshCheck = Date()
+        Log.write("dsh update current=\(info.currentVersion) target=\(info.targetVersion) channel=\(info.channel) newer=\(info.isNewer) error=\(info.error ?? "-")")
+        if manual {
+            if let error = info.error {
+                errorMessage = error
+            } else if info.isNewer {
+                showToast("DSH \(info.targetVersion)（\(info.channel)）に更新できます")
+            } else {
+                showToast("DSH は最新です（\(info.currentVersion)）")
+            }
+        }
+    }
+
+    func installDshUpdate() async {
+        guard let info = dshPrompt, let local = localMachine else { return }
+        dshPrompt = nil
+        guard info.isNewer else { return }
+        dshBusy = true
+        defer { dshBusy = false }
+        let wasRunning = Ports.listenerPID(local.port) != nil
+        if wasRunning {
+            _ = await LocalMachine.stop(local)
+        }
+        var result = await DshUpdater.install(info) { [weak self] line in
+            Task { @MainActor in self?.updateProgress = line }
+        }
+        if !result.0, wasRunning {
+            let restored = await LocalMachine.start(local)
+            result.1 += restored.0 ? "（元のバージョンで起動し直しました）" : "（元のバージョンでの再起動にも失敗しました: \(restored.1)）"
+        }
+        if result.0, wasRunning {
+            let started = await LocalMachine.start(local)
+            if !started.0 {
+                result = (false, "DSH は更新しましたが起動に失敗しました: \(started.1)")
+            }
+        }
+        await refresh(local)
+        Log.write("dsh update install ok=\(result.0) message=\(result.1)")
+        if result.0 {
+            showToast(result.1)
+            dshInfo = nil
+            await checkDsh()
+        } else {
+            errorMessage = result.1
+        }
+    }
+
+    func openPlugins() async {
+        guard let local = localMachine else { return }
+        pluginsBusy = true
+        defer { pluginsBusy = false }
+        pluginReport = await Plugins.report(machine: local)
+        showPlugins = true
+        onNeedsWindow?()
+    }
+
+    func refreshPlugins() async {
+        guard let local = localMachine else { return }
+        pluginsBusy = true
+        defer { pluginsBusy = false }
+        pluginReport = await Plugins.report(machine: local)
+    }
+
+    func installPlugins() async {
+        guard let local = localMachine, let report = pluginReport else { return }
+        pluginsBusy = true
+        defer { pluginsBusy = false }
+        let result = await Plugins.update(report.packages, machine: local) { [weak self] line in
+            Task { @MainActor in self?.updateProgress = line }
+        }
+        if result.0 {
+            showToast("\(result.1)。DSH を再起動すると反映されます")
+            await refreshPlugins()
+        } else {
+            errorMessage = result.1
+        }
+    }
+
+    private func maybeCheckUpdates() {
+        if lastUpdateCheck == nil || Date().timeIntervalSince(lastUpdateCheck!) > 6 * 3_600 {
+            Task { [weak self] in await self?.checkLauncherUpdate() }
+        }
+        if lastDshCheck == nil || Date().timeIntervalSince(lastDshCheck!) > 6 * 3_600 {
+            Task { [weak self] in await self?.checkDsh() }
+        }
+    }
+
     func prepareAuthURL(for machine: Machine? = nil) async {
-        guard let target = machine ?? selectedMachine else {
-            errorMessage = "DSH のマシンが見つかりません"
+        guard let target = machine ?? localMachine else {
+            errorMessage = "ローカルの DSH が見つかりません"
             return
         }
-        guard !authURLInFlight else { return }
         if let busyLabel = busy[target.id]?.label {
             errorMessage = "\(busyLabel)のため発行できません"
             return
         }
-
-        authURLInFlight = true
-        authURLMachine = target
-        defer { authURLInFlight = false }
         authURL = await AuthURL.issue(for: target)
         if let result = authURL {
             Log.write("auth-url \(target.id) ok=\(result.ok) message=\(result.message)")
@@ -329,17 +468,26 @@ final class AppState: ObservableObject {
 
     // MARK: PWA
 
-    func openPWA() async {
+    func openPWA(force: Bool = false) async {
         guard let local = localMachine else { return }
         let info = BrowserApp.info(for: local)
         pwaInfo = info
         Log.write("pwa info installed=\(info.installed) app=\(info.appPath ?? "-") message=\(info.message ?? "-")")
         onNeedsWindow?()
         if info.installed {
+            let auth = await PwaAuth.ensure(local, info, force: force)
+            guard auth.0 else {
+                pwaInfo?.message = auth.1
+                errorMessage = auth.1
+                Log.write("pwa auth failed message=\(auth.1)")
+                return
+            }
             let opened = await BrowserApp.open(local)
-            pwaInfo = opened
+            var result = opened
+            if !auth.1.isEmpty { result.message = auth.1 }
+            pwaInfo = result
             Log.write("pwa open installed=\(opened.installed) message=\(opened.message ?? "-")")
-            if let message = opened.message, !opened.installed {
+            if let message = result.message, !result.installed {
                 errorMessage = message
             }
         }

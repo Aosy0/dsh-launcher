@@ -56,8 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         Log.write("terminate")
-        SshTunnels.disposeAll()
         state.stopPolling()
+        SshTunnels.disposeAll()
     }
 
     // MARK: Window
@@ -129,6 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(menuItem("PWA を開く", #selector(openPWA), key: ""))
         menu.addItem(menuItem("認証 URL を発行…", #selector(issueAuthURL), key: ""))
+        menu.addItem(menuItem("プラグイン…", #selector(openPlugins), key: ""))
+        if state.updateCheck?.isNewer == true {
+            menu.addItem(menuItem("DSH Launcher の更新…", #selector(openLauncherUpdate), key: ""))
+        } else {
+            menu.addItem(menuItem("更新を確認…", #selector(checkUpdates), key: ""))
+        }
+        if state.dshInfo?.isNewer == true {
+            menu.addItem(menuItem("DSH を更新…", #selector(openDshUpdate), key: ""))
+        }
         menu.addItem(.separator())
         menu.addItem(menuItem("ウィンドウを開く", #selector(openWindow), key: "0"))
         menu.addItem(menuItem("一覧を更新", #selector(refreshNow), key: "r"))
@@ -162,10 +171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = menuItem("ブラウザで開く", #selector(openMachine), key: "", machine: machine)
         open.isEnabled = busy == nil
         submenu.addItem(open)
-
-        let auth = menuItem("認証 URL…", #selector(issueAuthURLForMachine), key: "", machine: machine)
-        auth.isEnabled = busy == nil
-        submenu.addItem(auth)
 
         if status.state == .running {
             let restart = menuItem("再起動…", #selector(restartMachine), key: "", machine: machine)
@@ -263,11 +268,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func issueAuthURLForMachine(_ sender: NSMenuItem) {
-        guard let machine = machine(from: sender) else { return }
-        state.selectedId = machine.id
+    @objc private func checkUpdates() {
         Task { @MainActor in
-            await state.prepareAuthURL(for: machine)
+            await state.checkLauncherUpdate(manual: true)
+            await state.checkDsh(manual: false)
+            if state.updateCheck?.isNewer == true {
+                state.updatePrompt = state.updateCheck
+            }
+            showWindow()
+        }
+    }
+
+    @objc private func openLauncherUpdate() {
+        if let info = state.updateCheck, info.isNewer {
+            state.updatePrompt = info
+        }
+        showWindow()
+    }
+
+    @objc private func openDshUpdate() {
+        if let info = state.dshInfo, info.isNewer {
+            state.dshPrompt = info
+        }
+        showWindow()
+    }
+
+    @objc private func openPlugins() {
+        Task { @MainActor in
+            await state.openPlugins()
             showWindow()
         }
     }
