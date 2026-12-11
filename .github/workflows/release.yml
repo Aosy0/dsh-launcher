@@ -1,22 +1,159 @@
 name: release
 
 # Builds the Windows executables and publishes them to GitHub Releases.
-# Push a tag that matches <Version> in src/DshLauncher/DshLauncher.csproj:
-#   git tag v0.1.11 && git push origin v0.1.11
+#
+# - Tag push: `git tag v0.1.24 && git push origin v0.1.24`
+# - Manual: Actions -> release -> Run workflow. The version is computed from
+#   src/DshLauncher/DshLauncher.csproj (empty input bumps the patch number),
+#   committed to main, tagged, built, and published in one run.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "リリースするバージョン（例: 0.1.24）。空なら現在の patch を1つ上げる"
+        required: false
+        type: string
+      dry_run:
+        description: "バージョン計算だけ行い、コミット・タグ・Release を作らない"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      tag: ${{ steps.compute.outputs.tag }}
+      sha: ${{ steps.publish.outputs.sha }}
+      dry_run: ${{ steps.compute.outputs.dry_run }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify dispatch from main
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_NAME" != "main" ]; then
+            echo "::error::Run workflow は main ブランチから実行してください（選択: $REF_NAME）"
+            exit 1
+          fi
+
+      - name: Compute next version
+        id: compute
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          current=$(grep -oP '(?<=<Version>)[^<]+' src/DshLauncher/DshLauncher.csproj | head -1 || true)
+          if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::src/DshLauncher/DshLauncher.csproj の <Version> を読めません: '$current'"
+            exit 1
+          fi
+
+          requested=$(printf '%s' "${INPUT_VERSION:-}" | tr -d '[:space:]' | sed 's/^v//')
+          if [ -n "$requested" ]; then
+            version="$requested"
+          else
+            IFS=. read -r major minor patch <<< "$current"
+            version="$major.$minor.$((patch + 1))"
+          fi
+
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::バージョンは X.Y.Z 形式で指定してください: '$version'"
+            exit 1
+          fi
+          if [ "$version" = "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
+            echo "::error::現在の $current より大きいバージョンを指定してください: $version"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null ||
+             git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::タグ v$version は既に存在します"
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "release version: $version (current: $current, dry_run: $DRY_RUN)"
+
+      - name: Update csproj
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          VERSION: ${{ steps.compute.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path("src/DshLauncher/DshLauncher.csproj")
+          text = path.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r"<Version>[^<]*</Version>",
+              f"<Version>{os.environ['VERSION']}</Version>",
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("Version element not found")
+          path.write_text(updated, encoding="utf-8")
+          PY
+
+      - name: Commit and tag
+        id: publish
+        if: inputs.dry_run != true
+        shell: bash
+        env:
+          VERSION: ${{ steps.compute.outputs.version }}
+          TAG: ${{ steps.compute.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- src/DshLauncher/DshLauncher.csproj
+          if git diff --cached --quiet; then
+            echo "::error::csproj に変更がありません"
+            exit 1
+          fi
+          git commit -m "chore(release): $TAG をリリースする"
+          git tag "$TAG"
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: prepare
+    if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
     runs-on: windows-latest
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.prepare.outputs.sha }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -26,7 +163,8 @@ jobs:
       - name: Check tag matches project version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          if (-not $env:TAG) { throw "release tag is empty" }
+          $tag = $env:TAG
           [xml]$project = Get-Content src/DshLauncher/DshLauncher.csproj
           $version = $project.Project.PropertyGroup.Version
           if ($tag -ne "v$version") {
@@ -78,8 +216,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = Get-ChildItem assets -File | Select-Object -ExpandProperty FullName
-          gh release create "${{ github.ref_name }}" @files `
-            --title "${{ github.ref_name }}" `
+          gh release create $env:TAG @files `
+            --title $env:TAG `
             --generate-notes
 
       - name: Prepend unofficial-tool header
@@ -87,11 +225,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $header = Get-Content .github/release-header.md -Raw
           $generated = gh release view $tag --json body --jq '.body'
           $body = $header + "`n`n" + $generated
           $body | Set-Content -Path release-body.md -Encoding utf8
           gh release edit $tag --notes-file release-body.md
-
-

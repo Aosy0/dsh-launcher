@@ -9,12 +9,16 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
 - **バージョン**: `<Version>` の更新と `dist\dshl.exe` の更新は**リリースを指示されたときだけ**
   行う（画面右下と `dshl --version` はアセンブリ由来）。通常の不具合修正ではバージョンを上げない。
   macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージョン番号は持たない）。
+  Run workflow 経由のリリースでは `<Version>` は Actions が更新し、`dist\dshl.exe` は更新しない。
 - **push**: 自分から push しない。通常の修正はコミットまでで止め、push はユーザーが明示的に
   push / リリースを指示したときだけ行う。
 - **リリース**: ユーザーが明示的にリリースを指示したときだけ行う。配布物は GitHub Actions
-  （`.github/workflows/release.yml`）が `v*` タグ push で作る。タグ `vX.Y.Z` は csproj の
-  `<Version>` と一致させる（不一致はワークフローが失敗）。手順は docs/DEVELOPMENT.md「リリース」。
-  タグ push と GitHub Release は DSH の push ガードで確認されるため、指示のない限り実行しない。
+  （`.github/workflows/release.yml`）が `v*` タグ push、または Actions の「Run workflow」
+  （`workflow_dispatch`）で作る。Run workflow は csproj の `<Version>` を更新して main に
+  コミットし、タグを push して同じ実行で Release まで作る（`dist\dshl.exe` は更新しない）。
+  タグ `vX.Y.Z` は csproj の `<Version>` と一致させる（不一致はワークフローが失敗）。
+  手順は docs/DEVELOPMENT.md「リリース」。タグ push と GitHub Release は DSH の push ガードで
+  確認されるため、指示のない限り実行しない。
   アイコンは `src/DshLauncher/app.ico`（`python tools/make-icon.py` で生成、直接編集しない）。
 - **名称とライセンス**: 本プロジェクトは **MIT**。非公式ツールであることを README と Release 本文に明記する。
   プロジェクト名は「DSH」、フルネーム「DeepSeek Harness」は互換性の説明にのみ使う
