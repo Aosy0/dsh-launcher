@@ -57,23 +57,47 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 現状の `release.yml` は Windows 版だけをビルドする。Mac の配布物は Mac で
 `cd mac && ./build.sh` を実行して `DSHLauncher-<ver>-mac-<arch>.zip` を作り、必要なら手動で Release に添付する。
 
-1. `src/DshLauncher/DshLauncher.csproj` の `<Version>` を上げる（例 `0.1.10`）
+### Actions の Run workflow からリリースする（エージェント不要）
+
+1. GitHub の Actions → `release` → **Run workflow** を開く
+2. Branch: `main` を選ぶ（それ以外はワークフローが拒否する）
+3. version: 空なら csproj の patch を1つ上げる。`0.1.24` のように指定もできる（`v` は不要）
+4. dry_run: チェックするとバージョン計算だけ行い、コミット・タグ・Release を作らない
+5. **Run workflow** を押す
+
+実行内容:
+
+- `main` を checkout し、`<Version>` を更新して `chore(release): vX.Y.Z をリリースする` を
+  `main` にコミットする
+- `vX.Y.Z` タグを作成して push する。同じ実行内でビルドするため、タグ push で別の
+  ワークフローは起動しない
+- 自己完結 exe、framework-dependent exe、`install.ps1`、`SHA256SUMS.txt` を作り、
+  Release を作成して `.github/release-header.md` を本文の先頭に置く
+- `dist\dshl.exe` はこの経路では更新しない。配布物は Release のアセット。必要なときだけ
+  手元で publish する（下記）
+- `main` にブランチ保護を入れる場合は、GitHub Actions からの push を許可する設定が必要
+  （現状は保護なし）
+
+### 手元からタグを push してリリースする（従来の手順）
+
+1. `src/DshLauncher/DshLauncher.csproj` の `<Version>` を上げる（例 `0.1.24`）
 2. ビルドして `dist\dshl.exe` を更新し、必要なら Mac でも `mac/build.sh` を実行して zip を作る。
    README / このファイルを更新
-3. コミットして push: `git add -A; git commit -m "v0.1.10"; git push origin main`
-4. タグを作って push: `git tag v0.1.10; git push origin v0.1.10`
+3. コミットして push: `git add -- src/DshLauncher/DshLauncher.csproj dist/dshl.exe README.md docs/DEVELOPMENT.md; git commit -m "chore(release): v0.1.24 をリリースする"; git push origin main`
+4. タグを作って push: `git tag v0.1.24; git push origin v0.1.24`
 5. Actions が自動で実行される:
    - 自己完結の単一 exe `dshl-<ver>-win-x64.exe`（約 70MB、.NET 不要）
    - framework-dependent `dshl-<ver>-win-x64-framework-dependent.exe`（約 0.5MB）
    - `install.ps1` と `SHA256SUMS.txt`
    を添付した Release を作成（`gh release create --generate-notes`）
    インストール先には `install.ps1` / `update.cmd` / `uninstall.cmd` が置かれ、実行ポリシーに関係なく更新・削除できる
-7. Release 本文の先頭には `.github/release-header.md`（非公式の断り書き＋インストール1行）が自動で前置される
+6. Release 本文の先頭には `.github/release-header.md`（非公式の断り書き＋インストール1行）が自動で前置される
    （workflow の「Prepend unofficial-tool header」）
-6. 確認: `gh run list --workflow release.yml` / `gh release view v0.1.10` /
-   インストール動作は `.\install.ps1 -Version v0.1.10 -InstallDir $env:TEMP\dshl-test -NoShortcut` で確認できる
+7. 確認: `gh run list --workflow release.yml` / `gh release view v0.1.24` /
+   インストール動作は `.\install.ps1 -Version v0.1.24 -InstallDir $env:TEMP\dshl-test -NoShortcut` で確認できる
 
-- リポジトリの Actions は public リポジトリで自動実行される。手動実行は無し（タグのみ）
+- リポジトリの Actions は public リポジトリで自動実行される。手動実行は Actions の
+  **Run workflow** から。タグ push だけでも動く
 - 署名はしていないため、初回実行時に SmartScreen の警告が出る（README に案内あり）
 
 ## 実行時データ（秘密情報なし）
@@ -401,6 +425,5 @@ dshl stop lab --config /tmp/dshl-lab.json --json      # ポートが閉じ、pli
 - GitHub Releases へ載せる場合は、Windows の `release.yml` とは別に macOS ランナーで
   `mac/build.sh` を実行し、`DSHLauncher-mac-<arch>.zip` を添付する（未対応。必要になったら追加）。
 - 署名・公証は未対応。配布時は README の Gatekeeper 手順を添える。
-
 
 
