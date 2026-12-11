@@ -5,7 +5,9 @@ name: release
 # - Tag push: `git tag v0.1.24 && git push origin v0.1.24`
 # - Manual: Actions -> release -> Run workflow. The version is computed from
 #   src/DshLauncher/DshLauncher.csproj (empty input bumps the patch number),
-#   committed to main, tagged, built, and published in one run.
+#   committed to a release branch, merged through a pull request, tagged,
+#   built, and published in one run. main is protected by a PR-required
+#   ruleset, so the workflow creates and merges the PR with GITHUB_TOKEN.
 on:
   push:
     tags:
@@ -24,6 +26,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: release
@@ -121,27 +124,56 @@ jobs:
           path.write_text(updated, encoding="utf-8")
           PY
 
-      - name: Commit and tag
+      - name: Create release pull request and merge
         id: publish
         if: inputs.dry_run != true
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.compute.outputs.version }}
           TAG: ${{ steps.compute.outputs.tag }}
+          BRANCH: release/v${{ steps.compute.outputs.version }}-${{ github.run_id }}
         run: |
           set -euo pipefail
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
           git add -- src/DshLauncher/DshLauncher.csproj
           if git diff --cached --quiet; then
             echo "::error::csproj に変更がありません"
             exit 1
           fi
           git commit -m "chore(release): $TAG をリリースする"
-          git tag "$TAG"
-          git push --atomic origin HEAD:main "refs/tags/$TAG"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git push origin "$BRANCH"
+
+          pr_url=$(gh pr create --base main --head "$BRANCH" \
+            --title "chore(release): $TAG をリリースする" \
+            --body "リリース $TAG のバージョン更新です。マージ後に $TAG タグを作成して配布物をビルドします。")
+          echo "pull request: $pr_url"
+
+          for attempt in $(seq 1 60); do
+            if [ "$(gh pr view "$pr_url" --json state --jq .state)" = "MERGED" ]; then
+              break
+            fi
+            if [ "$(gh pr view "$pr_url" --json mergeable --jq .mergeable)" = "MERGEABLE" ]; then
+              if gh pr merge "$pr_url" --merge --delete-branch; then
+                continue
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "$(gh pr view "$pr_url" --json state --jq .state)" != "MERGED" ]; then
+            echo "::error::リリース PR を自動マージできませんでした: $pr_url"
+            exit 1
+          fi
+
+          sha=$(gh pr view "$pr_url" --json mergeCommit --jq .mergeCommit.oid)
+          git fetch origin main
+          git tag "$TAG" "$sha"
+          git push origin "refs/tags/$TAG"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   release:
     needs: prepare

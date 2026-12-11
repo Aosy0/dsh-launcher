@@ -14,11 +14,13 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   push / リリースを指示したときだけ行う。
 - **リリース**: ユーザーが明示的にリリースを指示したときだけ行う。配布物は GitHub Actions
   （`.github/workflows/release.yml`）が `v*` タグ push、または Actions の「Run workflow」
-  （`workflow_dispatch`）で作る。Run workflow は csproj の `<Version>` を更新して main に
-  コミットし、タグを push して同じ実行で Release まで作る（`dist\dshl.exe` は更新しない）。
-  タグ `vX.Y.Z` は csproj の `<Version>` と一致させる（不一致はワークフローが失敗）。
-  手順は docs/DEVELOPMENT.md「リリース」。タグ push と GitHub Release は DSH の push ガードで
-  確認されるため、指示のない限り実行しない。
+  （`workflow_dispatch`）で作る。Run workflow は csproj の `<Version>` を更新する
+  `release/vX.Y.Z-<run_id>` ブランチを作り、PR を作成して自動マージし、マージコミットに
+  タグを push して同じ実行で Release まで作る（main は PR 必須の ruleset があるため直接 push
+  しない。`dist\dshl.exe` は更新しない）。タグ `vX.Y.Z` は csproj の `<Version>` と一致させる
+  （不一致はワークフローが失敗）。PR を自動マージできない場合は PR を残して失敗するので、
+  手でマージしてからタグを push する。手順は docs/DEVELOPMENT.md「リリース」。タグ push と
+  GitHub Release は DSH の push ガードで確認されるため、指示のない限り実行しない。
   アイコンは `src/DshLauncher/app.ico`（`python tools/make-icon.py` で生成、直接編集しない）。
 - **名称とライセンス**: 本プロジェクトは **MIT**。非公式ツールであることを README と Release 本文に明記する。
   プロジェクト名は「DSH」、フルネーム「DeepSeek Harness」は互換性の説明にのみ使う
