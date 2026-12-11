@@ -85,21 +85,57 @@ enum AgentScripts {
       if listener_pids 2>/dev/null | grep -qx "$_pid"; then return 0; fi
       ps -p "$_pid" -o command= 2>/dev/null | grep -q "dsh"
     }
+    # A machine that keeps dsh resident usually supervises it with a systemd user
+    # unit. Hand-spawning a second dsh there dies on the busy port, and a stop that
+    # only knows the pidfile is a no-op. Find the unit that serves this port and let
+    # systemd own the process.
+    systemd_unit() {
+      command -v systemctl >/dev/null 2>&1 || return 1
+      for u in $(systemctl --user list-units --type=service --all --no-legend --no-pager 2>/dev/null | awk '{print $1}'); do
+        case "$(systemctl --user show -p ExecStart --value "$u" 2>/dev/null)" in
+          *"--port $PORT "*|*"--port=$PORT "*|*"--port $PORT;"*|*"--port=$PORT;"*) printf '%s\n' "$u"; return 0 ;;
+        esac
+      done
+      return 1
+    }
+    unit_pid() { systemctl --user show -p MainPID --value "$1" 2>/dev/null; }
+    unit_active() { [ "$(systemctl --user is-active "$1" 2>/dev/null)" = active ]; }
+    emit_running() {
+      # pid は systemd 管理なら MainPID、素の起動なら手元の pid。分からなければ省く。
+      case "$1" in ''|*[!0-9]*) printf '{"state":"running","port":%s}\n' "$PORT" ;;
+        *) printf '{"state":"running","pid":%s,"port":%s}\n' "$1" "$PORT" ;; esac
+    }
+    do_status() {
+      if u=$(systemd_unit); then
+        if unit_active "$u"; then emit_running "$(unit_pid "$u")"; else printf '{"state":"stopped","port":%s}\n' "$PORT"; fi
+        return 0
+      fi
+      if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; else printf '{"state":"stopped","port":%s}\n' "$PORT"; fi
+    }
     do_start() {
       if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; return 0; fi
-      d=$(find_dsh) || { printf '{"state":"needs-setup","reason":"dsh not found","port":%s}\n' "$PORT"; return 4; }
-      mkdir -p "$DIR" || return 1
-      cd "$HOME" || return 1
-      if command -v setsid >/dev/null 2>&1; then
-        setsid nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+      u=$(systemd_unit) || u=
+      if [ -n "$u" ]; then
+        unit_active "$u" || systemctl --user start "$u" >/dev/null 2>&1
       else
-        nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+        d=$(find_dsh) || { printf '{"state":"needs-setup","reason":"dsh not found","port":%s}\n' "$PORT"; return 4; }
+        mkdir -p "$DIR" || return 1
+        cd "$HOME" || return 1
+        if command -v setsid >/dev/null 2>&1; then
+          setsid nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+        else
+          nohup "$d" "$PROFILE" --port "$PORT" --no-open >>"$LOG" 2>&1 &
+        fi
+        p=$!
+        printf '%s\n' "$p" > "$PIDF"
       fi
-      p=$!
-      printf '%s\n' "$p" > "$PIDF"
       i=0
       while [ "$i" -lt 90 ]; do
-        if port_open; then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; return 0; fi
+        if port_open; then
+          if [ -n "$u" ]; then p=$(unit_pid "$u") || p=; fi
+          emit_running "$p"
+          return 0
+        fi
         sleep 1
         i=$((i+1))
       done
@@ -110,6 +146,22 @@ enum AgentScripts {
       # The Windows helper treats whatever listens on the port as the service, and this
       # follows that rule; the pidfile process is only signalled after a name check so a
       # recycled PID cannot take an unrelated process down with it.
+      if u=$(systemd_unit); then
+        unit_active "$u" && systemctl --user stop "$u" >/dev/null 2>&1
+        _i=0
+        while [ "$_i" -lt 15 ]; do
+          port_open || break
+          sleep 1
+          _i=$((_i+1))
+        done
+        rm -f "$PIDF"
+        if port_open; then
+          printf '{"state":"error","reason":"port %s still open after systemctl stop"}\n' "$PORT"
+          return 1
+        fi
+        printf '{"state":"stopped","port":%s}\n' "$PORT"
+        return 0
+      fi
       for _p in $(listener_pids 2>/dev/null); do
         kill_tree TERM "$_p"
       done
@@ -140,8 +192,7 @@ enum AgentScripts {
       printf '{"state":"stopped","port":%s}\n' "$PORT"
     }
     case "${1:-status}" in
-      status)
-        if p=$(running_pid); then printf '{"state":"running","pid":%s,"port":%s}\n' "$p" "$PORT"; else printf '{"state":"stopped","port":%s}\n' "$PORT"; fi ;;
+      status) do_status ;;
       start) do_start ;;
       stop) do_stop ;;
       restart) do_stop >/dev/null 2>&1; do_start ;;
