@@ -459,7 +459,7 @@ enum CLI {
         } else {
             print("最新です（v\(info.currentVersion)）")
         }
-        if let error = info.error {
+        if info.error != nil {
             return options.json ? 0 : 1
         }
         if options.check || !info.isNewer {
@@ -511,7 +511,7 @@ enum CLI {
         } else {
             print("現在 \(info.currentVersion) / 最新 \(info.targetVersion)（\(info.channel)）")
         }
-        if let error = info.error {
+        if info.error != nil {
             return options.json ? 0 : 1
         }
         if options.check || !info.isNewer {
@@ -591,7 +591,7 @@ enum CLI {
                 print("\(entry.name)  \(entry.version ?? "未導入")  \(state)")
             }
         }
-        if let error = report.error {
+        if report.error != nil {
             return options.json ? 0 : 1
         }
         if !options.pluginsUpdate {

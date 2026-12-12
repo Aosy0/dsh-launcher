@@ -58,12 +58,12 @@ enum Plugins {
             let installed = installedVersion(name: name, directory: directory)
             let pinned = isPinned(spec)
             var latest: String?
-            var error: String?
+            var errorMessage: String?
             if !pinned {
                 do {
                     latest = try await registryLatest(name)
                 } catch {
-                    error = error.localizedDescription
+                    errorMessage = error.localizedDescription
                 }
             }
             let outdated: Bool = {
@@ -77,7 +77,7 @@ enum Plugins {
                 latest: latest,
                 outdated: outdated,
                 pinned: pinned,
-                error: error
+                error: errorMessage
             ))
         }
         report.packages = entries
