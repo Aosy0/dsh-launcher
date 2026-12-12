@@ -96,7 +96,7 @@ cd mac
 |---|---|---|
 | この PC の DSH を起動 / 停止 | Node.js 24.9 以上と `dsh`（`npm i -g @deepseek-ai/dsh`） | 同左 |
 | リモートの DSH を操作 | `~/.ssh/config` のホストエイリアス（鍵認証） | 同左 |
-| PWA を開く | Chromium 系ブラウザ（Chrome / Edge / Brave など）で DSH を「アプリとしてインストール」したもの | 同左（Chrome / Brave / Vivaldi / Edge） |
+| PWA を開く | Chromium 系ブラウザ（Chrome / Edge / Brave / Vivaldi など）で DSH を「アプリとしてインストール」したもの | 同左（Chrome / Brave / Vivaldi / Edge） |
 | ビルド | .NET 9 SDK（配布版のビルド時） | Xcode Command Line Tools |
 
 ## はじめかた
@@ -152,8 +152,8 @@ cd mac
 ランチャー自身の更新（アプリ内更新）とは別に、起動対象の `@deepseek-ai/dsh` も GUI から更新できる。
 
 - 起動直後と 6 時間ごとに npm の **dist-tags**（`latest` / `next` / `alpha` など）から最も新しい版を
-  確認し（**プレリリースも対象**）、インストール済みより新しければローカル行に「更新」バッジ、
-  ステータスバーに `DSH <version> に更新` を出す。
+  確認し（**プレリリースも対象**）、インストール済みより新しければ選択中のローカル行の詳細に差分を出す。
+  一覧の行バッジとステータスバーには出さない（下部バーはランチャー自身の更新だけ）。
 - どのチャネルの版かは `0.2.2-rc.3（next）` のように併記する（`latest` は省略）。プレリリースなら
   確認ダイアログにもその旨を出す。
 - 選択したローカル行の詳細に `0.2.2-rc.1 → 0.2.2-rc.3（next）` と「DSH を更新」ボタン。トレイからも実行できる。
@@ -168,9 +168,12 @@ cd mac
 
 マシンごとに、その DSH プロファイルのプラグインを一覧して更新できる。
 
-- 選択中のマシンの詳細にある「プラグイン」行から開く。`現行 → 最新` を出し、更新があるものを上に並べる。
+- 選択中のマシンの詳細にある「プラグイン」行から開く。`現行 → 更新先` を出し、更新があるものを上に並べる。
   ローカルは起動時に静かに確認して件数だけ出す（個別に開かなくても気づける）。
-- 最新版は npm の dist-tags で確認する。`link:` / `.tgz` / `github:` で入れたものは追跡しない。
+- 更新先は**実行中の DSH と互換な最新版**。dist-tags の最新版が要件を満たせばそれを、満たせなければ
+  レジストリの全版から互換な最大版を選ぶ（要件は `engines.dsh`、無ければ `@deepseek-ai/dsh` /
+  `@deepseek-ai/dsh-*` の peerDependencies）。`0.4.24 · 最新の互換版` のように併記し、合う版が無ければ
+  「対応する版がありません」と出す。`link:` / `.tgz` / `github:` で入れたものは追跡しない。
 - 適用は 1 件ずつ `dsh plugin --profile <profile> add <name>@<version>`。DSH の互換ゲートを通すため
   `pnpm update --latest` は使わない。失敗したものだけ理由を出し、成功件数をダイアログに表示する。
 - 反映には DSH の再起動が要る。フッタの「再起動」からそのまま実行できる。
@@ -210,9 +213,16 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
 
 ### PWA（Web アプリ）を開く
 
-**Windows**: Chromium 系ブラウザの `<User Data>\<Profile>\Web Applications\_crx_<id>`
-（Edge は `_crx__<id>`）で検出し、`chrome_proxy.exe` / `msedge_proxy.exe` に
-`--profile-directory` と `--app-id` を渡して起動する。初回認証（401）は
+**Windows**: 開くのは**選択中のマシン**の DSH。ローカルはこの PC の PWA を初回認証込みで開く。
+リモートは `hosts.json` の `url`（無ければ起動ログの非ループバック URL。Tailscale など）の app id を
+探してアプリを開き、無ければその URL をブラウザで開いてインストールを案内する
+（リモートの `127.0.0.1` はこの PC から届かないので開かない）。
+検出は Chromium 系ブラウザの `<User Data>\<Profile>\Web Applications\_crx_<id>`
+（Edge は `_crx__<id>`）で行い、`chrome_proxy.exe` / `msedge_proxy.exe` に
+`--profile-directory` と `--app-id` を渡して起動する。同じ PWA が複数のブラウザ（同一ブラウザの
+複数プロファイルも）にある場合は、プロファイルの履歴ファイルの更新時刻が新しい＝最近使った
+ブラウザを選ぶ。固定するには `hosts.json` のマシンに `"pwa": "Vivaldi"` のようにブラウザ名を書く。
+初回認証（401）は
 `$DSH_HOME/.credentials.yaml` の browser-session secret から署名クッキーを再生成し、
 非表示のアプリウィンドウ＋一時ローカルページで設定してから開き直す。
 
@@ -224,7 +234,7 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
 
 どちらも app id は manifest id の**二重 SHA-256**（先頭 16 バイトを a–p に写像）。DSH の manifest は
 `start_url: "./"` なので、`http://127.0.0.1:3080/` の app id は
-`hgiemfgfjhalibdoboikeiepnnjapnpc`。未インストール時はインストールせず、ブラウザで開いて案内する。
+`hgiemfgfjhalibdoboikeiepnnjapnpc`。未インストール時はインストールせず、解決できた URL をブラウザで開いて案内する。
 
 ### データの場所
 

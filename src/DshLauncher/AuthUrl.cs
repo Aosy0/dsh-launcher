@@ -164,6 +164,40 @@ internal static class AuthUrls
         }
     }
 
+    /// <summary>
+    /// Addresses this PC can open for a remote machine: the URL configured in hosts.json first, then
+    /// the non-loopback URLs the server printed at startup (Tailscale Serve, --public-url, ...), newest
+    /// first, with the one-time token removed. A remote DSH binds its own loopback, so those addresses
+    /// belong to the remote host and are never returned here.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> RemoteUrlsAsync(Machine machine)
+    {
+        var urls = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(Uri uri)
+        {
+            if (!IsWeb(uri) || IsLoopback(uri)) return;
+            var url = WithoutToken(uri).AbsoluteUri;
+            if (seen.Add(url)) urls.Add(url);
+        }
+
+        if (!string.IsNullOrWhiteSpace(machine.Url) &&
+            Uri.TryCreate(machine.Url.Trim(), UriKind.Absolute, out var configured))
+        {
+            Add(configured);
+        }
+
+        try
+        {
+            foreach (var uri in Candidates(await Remote.AuthLogLinesAsync(machine, 2000).ConfigureAwait(false))) Add(uri);
+        }
+        catch
+        {
+            // The configured URL still works when the log cannot be read.
+        }
+        return urls;
+    }
+
     private static string[] ReadLogLines(string path)
     {
         if (!File.Exists(path)) return Array.Empty<string>();

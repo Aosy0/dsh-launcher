@@ -19,6 +19,9 @@ internal sealed class BrowserAppInfo
     public string BrowserExe { get; set; } = "";
     public string Browser { get; set; } = "";
 
+    /// <summary>Approximate last use of this browser profile (for choosing among duplicates).</summary>
+    public DateTime LastUsed { get; set; }
+
     /// <summary>The manifest id the app id was derived from (for diagnostics; not always known).</summary>
     public string? ManifestId { get; set; }
 
@@ -38,14 +41,16 @@ internal sealed class BrowserInstallation
 }
 
 /// <summary>
-/// Opens this PC's DSH as an installed web app (PWA) in whichever Chromium-based browser has it.
-/// This is a launcher-wide action (bottom bar / tray), not attached to a machine row.
+/// Opens the selected machine's DSH as an installed web app (PWA) in whichever Chromium-based
+/// browser has it (offered from the bottom bar and the tray).
 ///
 /// Chromium-family browsers store installed web apps as <c>&lt;User Data&gt;\&lt;Profile&gt;\Web Applications\_crx_&lt;id&gt;</c>
 /// and launch them with <c>&lt;browser proxy&gt; --profile-directory="Profile N" --app-id=&lt;id&gt;</c>.
 /// The app id is derived from the web app manifest id, so no shortcut parsing is needed: dsh serves
 /// <c>/manifest.webmanifest</c> with <c>start_url: "./"</c>, which makes the id a hash of the page directory.
-/// Supported browsers: Chrome / Edge / Brave / Chromium (Firefox-style browsers cannot install Web Apps).
+/// Supported browsers: Chrome / Edge / Brave / Vivaldi / Chromium (Firefox-style browsers cannot install Web Apps).
+/// When several of them (or several profiles) have the app, the most recently used profile wins; a
+/// machine's <see cref="Machine.Pwa"/> browser name overrides that while it still has the app.
 /// </summary>
 internal static class BrowserApps
 {
@@ -65,36 +70,37 @@ internal static class BrowserApps
         // this PC's app: never resolve a remote machine to the local one.
         if (machine.Kind == MachineKind.Ssh && string.IsNullOrWhiteSpace(machine.Url)) return null;
 
-        var found = FindForUrl(machine.TargetUrl);
+        var found = FindForUrl(machine.TargetUrl, machine.Pwa);
         if (found is not null) return found;
         if (machine.Kind != MachineKind.Local) return null;
 
         // The local DSH may have been installed from either loopback spelling.
         foreach (var fallback in new[] { $"http://127.0.0.1:{machine.Port}/", $"http://localhost:{machine.Port}/" })
         {
-            found = FindForUrl(fallback);
+            found = FindForUrl(fallback, machine.Pwa);
             if (found is not null) return found;
         }
         return null;
     }
 
-    public static BrowserAppInfo? FindForUrl(string url)
+    public static BrowserAppInfo? FindForUrl(string url, string? preferred = null)
     {
+        var key = url + "|" + (preferred ?? "");
         var now = DateTime.UtcNow;
         lock (Gate)
         {
-            if (Cache.TryGetValue(url, out var cached) && now - cached.At < CacheLifetime) return cached.App;
+            if (Cache.TryGetValue(key, out var cached) && now - cached.At < CacheLifetime) return cached.App;
         }
 
         BrowserAppInfo? result = null;
-        try { result = Detect(url); }
+        try { result = Detect(url, preferred); }
         catch { /* detection is best-effort */ }
 
-        lock (Gate) { Cache[url] = (result, now); }
+        lock (Gate) { Cache[key] = (result, now); }
         return result;
     }
 
-    private static BrowserAppInfo? Detect(string url)
+    private static BrowserAppInfo? Detect(string url, string? preferred)
     {
         var installations = Installations();
         if (installations.Count == 0) return null;
@@ -102,15 +108,31 @@ internal static class BrowserApps
         foreach (var manifestId in Candidates(url))
         {
             var appId = AppIdForManifestId(manifestId);
+            var hits = new List<BrowserAppInfo>();
             foreach (var installation in installations)
+                hits.AddRange(ScanProfiles(installation, appId));
+
+            // An explicit browser choice wins; when it no longer has the app, fall back to recency.
+            var best = Choose(hits, preferred) ?? Choose(hits, null);
+            if (best is not null)
             {
-                var hit = ScanProfiles(installation, appId);
-                if (hit is null) continue;
-                hit.ManifestId = manifestId;
-                return hit;
+                best.ManifestId = manifestId;
+                return best;
             }
         }
         return null;
+    }
+
+    /// <summary>Most recently used profile among the hits, optionally restricted to one browser label.</summary>
+    private static BrowserAppInfo? Choose(IEnumerable<BrowserAppInfo> hits, string? preferred)
+    {
+        BrowserAppInfo? best = null;
+        foreach (var hit in hits)
+        {
+            if (!string.IsNullOrWhiteSpace(preferred) && !hit.Browser.Equals(preferred.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (best is null || hit.LastUsed > best.LastUsed) best = hit;
+        }
+        return best;
     }
 
     /// <summary>Manifest id candidates, most specific first. dsh's start_url is "./".</summary>
@@ -129,7 +151,7 @@ internal static class BrowserApps
         if (seen.Add(root)) yield return root;
     }
 
-    private static BrowserAppInfo? ScanProfiles(BrowserInstallation installation, string appId)
+    private static IEnumerable<BrowserAppInfo> ScanProfiles(BrowserInstallation installation, string appId)
     {
         foreach (var userData in installation.UserDataDirs)
         {
@@ -141,7 +163,7 @@ internal static class BrowserApps
                     .FirstOrDefault(Directory.Exists);
                 var manifestDir = Path.Combine(webApps, "Manifest Resources", appId);
                 if (iconDir is null && !Directory.Exists(manifestDir)) continue;
-                return new BrowserAppInfo
+                yield return new BrowserAppInfo
                 {
                     AppId = appId,
                     ProfileDirectory = Path.GetFileName(profile),
@@ -149,10 +171,22 @@ internal static class BrowserApps
                     Executable = installation.LaunchExe,
                     BrowserExe = installation.BrowserExe,
                     Browser = installation.Label,
+                    LastUsed = LastUsedAt(profile),
                 };
             }
         }
-        return null;
+    }
+
+    /// <summary>
+    /// Approximate last use of the profile, used to choose when several browsers have the same app.
+    /// History is only written while browsing, so this favors the browser most recently used at all.
+    /// </summary>
+    private static DateTime LastUsedAt(string profile)
+    {
+        // ponytail: profile History mtime is a proxy, not per-app launch tracking; replace with
+        // per-app tracking if this picks the wrong browser for someone.
+        var history = Path.Combine(profile, "History");
+        return File.Exists(history) ? File.GetLastWriteTimeUtc(history) : Directory.GetLastWriteTimeUtc(profile);
     }
 
     /// <summary>
@@ -278,6 +312,8 @@ internal static class BrowserApps
         {
             Add(label, new[] { "brave.exe" }, $@"BraveSoftware\{channel}\Application\brave.exe", $@"BraveSoftware\{channel}\User Data", new[] { "chrome_proxy.exe" });
         }
+
+        Add("Vivaldi", new[] { "vivaldi.exe" }, @"Vivaldi\Application\vivaldi.exe", @"Vivaldi\User Data", new[] { "vivaldi_proxy.exe" });
 
         return installations;
     }

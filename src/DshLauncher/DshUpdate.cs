@@ -466,6 +466,183 @@ internal static class DshUpdates
         return 0;
     }
 
+    /// <summary>True when <paramref name="version"/> is a full semantic version (build metadata allowed).</summary>
+    public static bool IsVersion(string? version) =>
+        !string.IsNullOrWhiteSpace(version) && TryParsePartial(version.Trim(), out var parsed)
+        && parsed.Major is not null && parsed.Minor is not null && parsed.Patch is not null;
+
+    /// <summary>
+    /// True when <paramref name="version"/> satisfies an npm semver range, mirroring the plugin gate
+    /// (node-semver <c>satisfies(version, range, { includePrerelease: true })</c>). An empty range is
+    /// rejected, the same way the gate does. The gate checks <c>engines.dsh</c> / the
+    /// <c>@deepseek-ai/dsh</c> peers of a plugin manifest, so only the common range forms matter here:
+    /// comparators, <c>^</c> / <c>~</c>, x-ranges, hyphen ranges and <c>||</c>.
+    /// </summary>
+    public static bool Satisfies(string? version, string? range)
+    {
+        if (!IsVersion(version) || string.IsNullOrWhiteSpace(range)) return false;
+        var value = version!.Trim();
+        foreach (var alternative in range.Split("||", StringSplitOptions.None))
+        {
+            if (SatisfiesSet(value, alternative)) return true;
+        }
+        return false;
+    }
+
+    private static bool SatisfiesSet(string version, string set)
+    {
+        var text = NormalizeSpacing(set.Trim());
+        if (text.Length == 0) return true; // an empty alternative is `*`; a wholly empty range was rejected above
+
+        var hyphen = text.IndexOf(" - ", StringComparison.Ordinal);
+        if (hyphen > 0)
+        {
+            var low = text[..hyphen].Trim();
+            var high = text[(hyphen + 3)..].Trim();
+            if (low.IndexOf(' ') < 0 && high.IndexOf(' ') < 0) return HyphenSatisfied(version, low, high);
+        }
+
+        foreach (var token in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!TokenSatisfied(version, token)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Removes the spaces node-semver allows between an operator and its version (<c>&gt;= 1.2.3</c>).</summary>
+    private static string NormalizeSpacing(string text)
+    {
+        text = text.Replace("~>", "~", StringComparison.Ordinal);
+        foreach (var op in new[] { ">=", "<=", ">", "<", "=", "~", "^" })
+        {
+            text = text.Replace(op + " ", op, StringComparison.Ordinal);
+        }
+        return text;
+    }
+
+    private static bool TokenSatisfied(string version, string token)
+    {
+        var op = "";
+        foreach (var candidate in new[] { ">=", "<=", ">", "<", "=", "^", "~" })
+        {
+            if (!token.StartsWith(candidate, StringComparison.Ordinal)) continue;
+            op = candidate;
+            token = token[candidate.Length..];
+            break;
+        }
+
+        if (!TryParsePartial(token, out var partial)) return false;
+        if (partial.Major is null) return op is "" or "=" or ">=" or "<=" or "^" or "~"; // `*` matches anything
+        var fill = Fill(partial);
+
+        switch (op)
+        {
+            case "":
+            case "=":
+                if (partial.Minor is null) return AtLeast(version, Floor(partial)) && Below(version, $"{partial.Major + 1}.0.0-0");
+                if (partial.Patch is null) return AtLeast(version, Floor(partial)) && Below(version, $"{partial.Major}.{partial.Minor + 1}.0-0");
+                return Compare(version, fill) == 0;
+            case ">=":
+                return AtLeast(version, Floor(partial));
+            case ">":
+                if (partial.Minor is null) return AtLeast(version, $"{partial.Major + 1}.0.0-0");
+                if (partial.Patch is null) return AtLeast(version, $"{partial.Major}.{partial.Minor + 1}.0-0");
+                return Compare(version, fill) > 0;
+            case "<":
+                if (partial.Minor is null) return Below(version, $"{partial.Major}.0.0-0");
+                if (partial.Patch is null) return Below(version, $"{partial.Major}.{partial.Minor}.0-0");
+                return Compare(version, fill) < 0;
+            case "<=":
+                if (partial.Minor is null) return Below(version, $"{partial.Major + 1}.0.0-0");
+                if (partial.Patch is null) return Below(version, $"{partial.Major}.{partial.Minor + 1}.0-0");
+                return Compare(version, fill) <= 0;
+            case "^":
+                return CaretSatisfied(version, partial);
+            default:
+                return TildeSatisfied(version, partial);
+        }
+    }
+
+    private static bool CaretSatisfied(string version, Partial partial)
+    {
+        var major = partial.Major!.Value;
+        if (major > 0) return AtLeast(version, Floor(partial)) && Below(version, $"{major + 1}.0.0-0");
+        if (partial.Minor is null) return Below(version, "1.0.0-0");
+        var minor = partial.Minor.Value;
+        if (minor > 0) return AtLeast(version, Floor(partial)) && Below(version, $"0.{minor + 1}.0-0");
+        if (partial.Patch is null) return Below(version, "0.1.0-0");
+        var patch = partial.Patch.Value;
+        return AtLeast(version, Floor(partial)) && (patch < int.MaxValue ? Below(version, $"0.0.{patch + 1}-0") : true);
+    }
+
+    private static bool TildeSatisfied(string version, Partial partial)
+    {
+        var major = partial.Major!.Value;
+        if (partial.Minor is null) return AtLeast(version, Floor(partial)) && Below(version, $"{major + 1}.0.0-0");
+        var minor = partial.Minor.Value;
+        return AtLeast(version, Floor(partial)) && Below(version, $"{major}.{minor + 1}.0-0");
+    }
+
+    private static bool HyphenSatisfied(string version, string low, string high)
+    {
+        if (!TryParsePartial(low, out var from) || !TryParsePartial(high, out var to)) return false;
+        if (from.Major is null || to.Major is null) return false;
+        if (!AtLeast(version, HyphenFloor(from))) return false;
+        if (to.Minor is null) return Below(version, $"{to.Major + 1}.0.0-0");
+        if (to.Patch is null) return Below(version, $"{to.Major}.{to.Minor + 1}.0-0");
+        return Compare(version, Fill(to)) <= 0;
+    }
+
+    // a hyphen range always floors its lower bound at -0 under includePrerelease,
+    // so `1.2.3 - 2` accepts 1.2.3-alpha.
+    private static string HyphenFloor(Partial partial) =>
+        partial.Pre.Length == 0 ? Fill(partial) + "-0" : Fill(partial);
+    private static bool AtLeast(string version, string bound) => Compare(version, bound) >= 0;
+    private static bool Below(string version, string bound) => Compare(version, bound) < 0;
+
+    private readonly record struct Partial(int? Major, int? Minor, int? Patch, string Pre);
+
+    private static string Fill(Partial partial)
+    {
+        var text = $"{partial.Major ?? 0}.{partial.Minor ?? 0}.{partial.Patch ?? 0}";
+        return partial.Pre.Length == 0 ? text : text + "-" + partial.Pre;
+    }
+
+    // node-semver adds -0 only to bounds it synthesized from a partial version
+    // (^0.2 means >=0.2.0-0, >=0 means >=0.0.0-0); a fully specified version keeps its text.
+    private static string Floor(Partial partial) =>
+        partial.Patch is null ? Fill(partial) + "-0" : Fill(partial);
+
+    private static bool TryParsePartial(string text, out Partial partial)
+    {
+        partial = new Partial(null, null, null, "");
+        var value = text.Trim();
+        if (value.Length == 0) return false;
+        if (value[0] is 'v' or 'V') value = value[1..];
+        var plus = value.IndexOf('+');
+        if (plus >= 0) value = value[..plus];
+        var dash = value.IndexOf('-');
+        var pre = dash >= 0 ? value[(dash + 1)..] : "";
+        if (dash >= 0 && pre.Length == 0) return false;
+        var core = dash >= 0 ? value[..dash] : value;
+        var parts = core.Split('.');
+        if (parts.Length == 0 || parts.Length > 3) return false;
+
+        int? major = null, minor = null, patch = null;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            if (part is "*" or "x" or "X") break;
+            if (!int.TryParse(part, out var number) || number < 0) return false;
+            if (i == 0) major = number;
+            else if (i == 1) minor = number;
+            else patch = number;
+        }
+        if (pre.Length > 0 && (major is null || minor is null || patch is null)) return false;
+        partial = new Partial(major, minor, patch, pre);
+        return true;
+    }
+
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };

@@ -156,15 +156,20 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 9. **ダイアログ**: ウィンドウ全体の `DragMove()` はマウスをキャプチャしてボタンを飲む。
    非インタラクティブ領域だけドラッグ。ボタンは必ず実 `Button`（ControlTemplate 付き）。
 10. **バージョン**: `<Version>` を上げる。UI 右下と `dshl --version` はアセンブリから取得。
-11. **PWA を開くはマシン非依存**（`BrowserApp.cs`）:
-    - 配置はボトムバー右の主ボタンとトレイ最上位。行メニュー・マシン別サブメニューには出さない
-      （Web アプリは 1 オリジン＝このPCの DSH に属し、マシン行の操作ではない）。
-    - 対象は Chromium 系（Chrome / Edge / Brave / Chromium。Brave は Beta/Dev/Nightly も）。
+11. **PWA を開くは選択中のマシン**（`BrowserApp.cs`）:
+    - 導線はボトムバー右の主ボタンとトレイ最上位。行メニュー・マシン別サブメニューには出さない
+      （1 つのボタンで、選択中のマシンの PWA を開く）。
+    - ローカルは `127.0.0.1`、リモートは `hosts.json` の `url` → 起動ログの非ループバック URL の順に
+      app id を探す。無ければ URL をブラウザで開いて案内し、リモートのループバックは開かない。
+    - 対象は Chromium 系（Chrome / Edge / Brave / Vivaldi / Chromium。Brave は Beta/Dev/Nightly も）。
+      同じ PWA が複数にあればプロファイルの `History` 更新時刻が最新のブラウザを選び、`hosts.json` の
+      `pwa`（ブラウザ名）で固定できる。
       ユーザー向け文言は特定ブラウザ名を出さず「ブラウザ」に統一する。
     - app id = `GenerateId(SHA256(manifest id))` = **二重 SHA-256**（先頭16バイトを a–p へ）。
       DSH の manifest は `start_url: "./"` なので manifest id は URL のディレクトリ（既定 `http://host:port/`）。
     - 判定は各ブラウザの `<User Data>\<Profile>\Web Applications\_crx_<id>`（Edge は `_crx__<id>`）/
-      `Manifest Resources\<id>` の実フォルダのみ。`.lnk` 解析・ブラウザ内部 DB は使わない（壊れやすい）。
+      `Manifest Resources\<id>` の実フォルダのみ。`.lnk` 解析・ブラウザ内部 DB の中身は使わない
+      （選定は `History` の更新時刻だけ。壊れやすい解析はしない）。
     - 起動はブラウザ同梱の proxy（`chrome_proxy.exe` / `msedge_proxy.exe`）に
       `--profile-directory="Profile N" --app-id=<id>`。無ければブラウザ exe。
     - ローカル DSH は `127.0.0.1` / `localhost` の両表記を試す。
@@ -301,8 +306,8 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
       本物の npm install なしで確認できる。成功経路では `dsh --version` が変わらないので
       「別の場所の dsh が優先されている可能性」の警告になる（仕様どおり）。
     - GUI は `dotnet dshl.dll gui --config <ラボ>`（または Debug exe）+ `DSHL_DSH_TAGS` で起動し、
-      ローカル行の「更新」バッジ、詳細の `0.2.2-rc.1 → 0.2.2-rc.3（next）` と「DSH を更新」ボタン、
-      ステータスバーの `DSH 0.2.2-rc.3 に更新` を UIAutomation（`Name` 検索 / `InvokePattern`）で確認する。
+      詳細の `0.2.2-rc.1 → 0.2.2-rc.3（next）` と「DSH を更新」ボタンを UIAutomation
+      （`Name` 検索 / `InvokePattern`）で確認する。行バッジとステータスバーには出ないことも確認する。
       確認ダイアログは `EnumWindows` + `GetWindowText` でハンドルを取り、
       `PrintWindow(hwnd, hdc, 2)` でキャプチャする。**本番 3080 は停止しない**（ラボのポートを使う）。
 ## トラブルシュート
@@ -324,7 +329,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 | 更新が「別の DSH Launcher が起動中」で止まる | 他のランチャー（トレイ常駐）を終了してから再実行。同一 exe がロックされている |
 | 更新後に起動しない | %TEMP%\dshl-update-* の状態を確認。exe が差し替わっていれば手動起動で復帰可能。ウイルス対策が exe をロックしていないか確認 |
 | ビルドし直した exe で SmartScreen の確認が出る | 未署名でハッシュが変わるため（旧 exe の評価は引き継がれない）。「詳細情報」→「実行」で進む。恒久対策はコード署名（未対応）。Defender の検出ではないことは `Get-MpThreatDetection` と `MpCmdRun -Scan -ScanType 3 -File <exe>` で確認できる |
-| DSH の「更新」マークが出ない | `dshl dsh-update --check --json` の `current` / `latest` を確認。npm レジストリに到達できるか、`%APPDATA%\npm\node_modules\@deepseek-ai\dsh\package.json` があるか（無ければ `dsh --version` にフォールバック） |
+| 詳細に「DSH を更新」が出ない | `dshl dsh-update --check --json` の `current` / `target` を確認。npm レジストリに到達できるか、`%APPDATA%\npm\node_modules\@deepseek-ai\dsh\package.json` があるか（無ければ `dsh --version` にフォールバック） |
 | DSH の更新が「npm install に失敗」 | `%APPDATA%\DshLauncher\logs\dsh-update.log` の末尾を確認。`npm` が PATH か `%ProgramFiles%\nodejs\npm.cmd` にあるか。DSH は元の版で起動し直している |
 | DSH の更新が「別の場所の dsh が優先」 | インストール先（npm prefix）と起動している `dsh.cmd` がずれている。`where dsh` と `npm config get prefix` を比べる |
 | 更新が「停止に失敗したため更新しませんでした（port still in use）」 | ランチャーが DSH のワークスペース（例: `dsh-launcher\dist`）の中から起動され、Windows サンドボックスで **Low 整合性**になっている。Low からは Medium の DSH を `taskkill` できず（"not found"）、`schtasks` の作成・実行・終了も拒否される。`%LOCALAPPDATA%\Programs\DshLauncher\dshl.exe`（ワークスペース外）から起動する。判別はフォルダの `icacls` に `Mandatory Label\Low` があるか、起動したプロセスの整合性（Medium=8192 / Low=4096） |
