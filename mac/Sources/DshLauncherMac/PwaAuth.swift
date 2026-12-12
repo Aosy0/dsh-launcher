@@ -25,7 +25,8 @@ enum PwaAuth {
             return (true, "")
         }
         let authority = "127.0.0.1:\(machine.port)"
-        if !force, let entry = loadState()[authority], entry.expiresAt > Date().addingTimeInterval(3_600) {
+        if !force, let entry = loadState()[authority],
+           entry.expiresAt > Date().addingTimeInterval(3_600).timeIntervalSince1970 {
             return (true, "")
         }
         guard let secret = readSecret(home: dshHome()) else {
