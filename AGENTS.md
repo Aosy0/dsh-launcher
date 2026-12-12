@@ -34,7 +34,10 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   （`$ProfileName`）。dsh は `%APPDATA%\npm\dsh.cmd` を優先（`.ps1` シムは cmd.exe で実行不可）。
 - **UI**: 操作中（起動/再起動/停止/セットアップ）は一覧を再描画せず、経過テキストだけ更新する。
   再描画するとインジケータバーのアニメーションがリセットされる。
-- **PWA を開く（ブラウザの Web アプリ）**: **マシン非依存**。ボトムバー右とトレイ最上位に置き、CLI は `dshl pwa --open`。
+- **PWA を開く（ブラウザの Web アプリ）**: **選択中のマシン**（ローカルならこの PC）を対象にし、ボトムバー右とトレイ最上位に置く。CLI はこの PC 用の `dshl pwa --open`。
+  リモートは `hosts.json` の `url` → 起動ログの非ループバック URL の順に候補を出し、その origin の app id で
+  インストール済みのアプリを開く。無ければ URL をブラウザで開いてインストールを案内し、**リモートのループバック URL は
+  開かない**（この PC からは届かない）。
   対象は Chromium 系（Chrome / Edge / Brave / Chromium、Brave は Beta/Dev/Nightly も）。検出は各ブラウザの
   `<User Data>\<Profile>\Web Applications\_crx_<id>`（Edge は `_crx__<id>`）、起動はブラウザ同梱の proxy
   （`chrome_proxy.exe` / `msedge_proxy.exe`）に `--profile-directory` `--app-id`。app id は manifest id の
@@ -68,9 +71,9 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   最も新しい版を選び（プレリリースも対象）、`dsh` シム隣の
   `node_modules\@deepseek-ai\dsh\package.json` の版と比べる（読めない時だけ `dsh --version`）。
   チャネル名は UI に併記する（`0.2.2-rc.3（next）`）。
-  新しければローカル行に「更新」バッジ、選択行の詳細に「DSH を更新」ボタン、ステータスバーに
-  `DSH <ver> に更新`、トレイに更新項目、CLI は
-  `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`。
+  新しければ選択行の詳細（ローカル）に「DSH を更新」ボタン、トレイに更新項目、CLI は
+  `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`。**一覧の行バッジとステータスバーには出さない**
+  （下部バーはランチャー自身の更新だけ。別のマシンを選んでいるのに DSH 更新が並ぶと紛らわしい）。
   更新は**停止 → `npm install -g @deepseek-ai/dsh@<確認した版>`（版を固定）→ 検証 → 起動**
   （稼働していなかったら起動しない。失敗時は元の版で起動し直す）。確認は起動直後と6時間ごと。
   **ローカル専用**（リモートは `setup --install`）。macOS は `DshUpdate.swift`（npm は
@@ -79,9 +82,12 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
 
 - **プラグインの更新**: `Plugins.cs`（macOS は `Plugins.swift`）。`~/.dsh/profiles/<profile>/package.json` の依存と
   `node_modules/<name>/package.json` の版を node 1 本のプローブで読み（SSH は stdin 渡し）、
-  registry の dist-tags と比べて「現行 → 最新」を出す。反映は
-  `dsh plugin --profile <p> add <name>@<latest>` 経由（DSH の互換ゲートを通すため `pnpm update --latest` は使わない）、
-  `link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
+  更新先は実行中の DSH と互換な最新版を選ぶ。dist-tags の `latest` が要件を満たせばそれを、満たせなければ
+  レジストリの全版（corgi packument）から `latest` 以下で semver 最大の互換版を使う。要件は `engines.dsh`、
+  無ければ `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` の peerDependencies（`DshUpdates.Satisfies` で判定、
+  `workspace:` は互換扱い）。合う版が無ければ「対応する版がありません」、最新が非互換なら行のツールチップに
+  その要件を出す。反映は `dsh plugin --profile <p> add <name>@<選んだ版>` 経由（DSH の互換ゲートを通すため
+  `pnpm update --latest` は使わない）、`link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
   （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
   適用後は DSH の再起動で反映する。Windows はリモートも SSH 越しに同じプローブを行う。
   macOS はローカルのみ（リモートのプラグイン更新は未対応）。

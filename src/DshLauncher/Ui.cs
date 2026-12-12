@@ -345,8 +345,6 @@ internal sealed class MainWindow : Window
     private string? _dshChannel;
     private readonly TextBlock _updateText = UiKit.Text("", 10.5, Theme.Positive, family: Theme.Mono);
     private readonly Border _updateHost;
-    private readonly TextBlock _dshUpdateText = UiKit.Text("", 10.5, Theme.Attention, family: Theme.Mono);
-    private readonly Border _dshUpdateHost;
 
     // Plugin page: one page per machine, so a long plugin list does not push the
     // machine list around (the detail card used to expand inline).
@@ -404,17 +402,6 @@ internal sealed class MainWindow : Window
         _updateHost.MouseLeftButtonUp += (_, _) => { if (_update is not null && !_updating) _ = InstallUpdateAsync(_update); };
         _updateHost.MouseEnter += (_, _) => _updateText.Foreground = Theme.Text;
         _updateHost.MouseLeave += (_, _) => _updateText.Foreground = Theme.Positive;
-
-        _dshUpdateHost = new Border
-        {
-            Child = _dshUpdateText,
-            Cursor = Cursors.Hand,
-            Padding = new Thickness(6, 0, 10, 0),
-            Visibility = Visibility.Collapsed,
-        };
-        _dshUpdateHost.MouseLeftButtonUp += (_, _) => { if (!_updatingDsh) _ = UpdateDshAsync(); };
-        _dshUpdateHost.MouseEnter += (_, _) => _dshUpdateText.Foreground = Theme.Text;
-        _dshUpdateHost.MouseLeave += (_, _) => _dshUpdateText.Foreground = Theme.Attention;
 
         _filterRow = BuildFilterRow();
         _listPage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -616,7 +603,6 @@ internal sealed class MainWindow : Window
                 _dshLatest = info.Target;
                 _dshChannel = info.Channel;
             }
-            UpdateDshUpdateUi();
             if (_busy.Count == 0) RebuildList();
             if (!manual) return;
             if (info.Error is not null) ConfirmWindow.Info(this, "DSH の更新", info.Error);
@@ -632,23 +618,6 @@ internal sealed class MainWindow : Window
         {
             _checkingDsh = false;
         }
-    }
-
-    private void UpdateDshUpdateUi()
-    {
-        if (DshUpdateAvailable)
-        {
-            _dshUpdateText.Text = $"DSH {_dshLatest} に更新";
-            _dshUpdateText.Foreground = Theme.Attention;
-            _dshUpdateHost.ToolTip = $"現在 {_dshVersion}。" +
-                                     $"{_dshLatest}{ChannelLabel(_dshChannel)} に更新します。" +
-                                     (DshUpdates.IsPrerelease(_dshLatest) ? "プレリリースです。" : "");
-            _dshUpdateHost.Visibility = Visibility.Visible;
-            return;
-        }
-        _dshUpdateText.Text = "";
-        _dshUpdateHost.ToolTip = null;
-        _dshUpdateHost.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Dist-tag shown beside a version; `latest` needs no label.</summary>
@@ -680,7 +649,6 @@ internal sealed class MainWindow : Window
         if (!confirmed) return;
 
         _updatingDsh = true;
-        _dshUpdateHost.Visibility = Visibility.Collapsed;
         _statusProgress.Visibility = Visibility.Visible;
         _busy[machine.Id] = ("DSH 更新", DateTime.UtcNow);
         RebuildList();
@@ -708,7 +676,6 @@ internal sealed class MainWindow : Window
         }
 
         await RefreshAsync();
-        UpdateDshUpdateUi();
         ConfirmWindow.Info(this, "DSH の更新", message);
     }
 
@@ -751,11 +718,12 @@ internal sealed class MainWindow : Window
         var add = UiKit.Quiet("+ マシンを追加", AddMachine);
         grid.Children.Add(add);
         var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        // The auth URL follows the selected row; PWA still belongs to this PC.
+        // Both actions follow the selected row: the auth URL is issued for it, and its PWA is opened.
         right.Children.Add(UiKit.Button("認証 URL", false, () => _ = IssueAuthUrlAsync(Selected()), 28, 11.5));
         right.Children.Add(new Border { Width = 8 });
-        // The PWA belongs to this PC, not to a machine row: keep it a single, always-visible action.
-        right.Children.Add(UiKit.Button("PWA を開く", true, OpenPwa, 28, 11.5));
+        var pwa = UiKit.Button("PWA を開く", true, OpenPwa, 28, 11.5);
+        pwa.ToolTip = "選択中のマシンの PWA を開きます";
+        right.Children.Add(pwa);
         right.Children.Add(new Border { Width = 16 });
         right.Children.Add(UiKit.Quiet("ログ", () => ShowLogs(Selected())));
         right.Children.Add(new Border { Width = 12 });
@@ -778,20 +746,17 @@ internal sealed class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(_summary);
-        Grid.SetColumn(_dshUpdateHost, 1);
-        grid.Children.Add(_dshUpdateHost);
-        Grid.SetColumn(_updateHost, 2);
+        Grid.SetColumn(_updateHost, 1);
         grid.Children.Add(_updateHost);
         _statusProgress.Visibility = Visibility.Collapsed;
         _statusProgress.Margin = new Thickness(8, 0, 8, 0);
         var progressHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
         progressHost.Children.Add(_statusProgress);
-        Grid.SetColumn(progressHost, 3);
+        Grid.SetColumn(progressHost, 2);
         grid.Children.Add(progressHost);
         var version = UiKit.Text(AppInfo.Version, 10.5, Theme.Muted, family: Theme.Mono);
-        Grid.SetColumn(version, 4);
+        Grid.SetColumn(version, 3);
         grid.Children.Add(version);
         return new Border
         {
@@ -929,16 +894,9 @@ internal sealed class MainWindow : Window
 
         var nameCell = new Grid();
         nameCell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        nameCell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var name = UiKit.Text(machine.DisplayName, 12.5, selected ? Theme.Text : Theme.Secondary);
         Grid.SetColumn(name, 0);
         nameCell.Children.Add(name);
-        if (machine.Kind == MachineKind.Local && DshUpdateAvailable)
-        {
-            var badge = BuildDshBadge();
-            Grid.SetColumn(badge, 1);
-            nameCell.Children.Add(badge);
-        }
         Grid.SetColumn(nameCell, 1);
         grid.Children.Add(nameCell);
 
@@ -1000,30 +958,6 @@ internal sealed class MainWindow : Window
         border.MouseLeftButtonUp += (_, _) => { _selectedId = machine.Id; RebuildList(); };
         border.ContextMenu = BuildRowMenu(machine);
         return border;
-    }
-
-    /// <summary>Mark beside the local machine's name: a newer DSH is published on the registry.</summary>
-    private Border BuildDshBadge()
-    {
-        var badge = new Border
-        {
-            Background = Theme.AttentionSoft,
-            BorderBrush = Theme.AttentionLine,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(5, 0, 5, 1),
-            Margin = new Thickness(7, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand,
-            ToolTip = $"DSH {_dshLatest}{ChannelLabel(_dshChannel)} が利用可能です（現在 {_dshVersion}）",
-            Child = UiKit.Text("更新", 9.5, Theme.Attention, FontWeights.Medium),
-        };
-        badge.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            _ = UpdateDshAsync();
-        };
-        return badge;
     }
 
     private ContextMenu BuildRowMenu(Machine machine)
@@ -1345,6 +1279,7 @@ internal sealed class MainWindow : Window
         {
             parts.Add(report.Packages.Count == 0 ? "0 件" : $"{report.Packages.Count} 件");
             if (report.OutdatedCount > 0) parts.Add($"更新 {report.OutdatedCount} 件");
+            if (!string.IsNullOrEmpty(report.DshVersion)) parts.Add($"DSH {report.DshVersion} と互換");
         }
         _pluginSub.Text = string.Join(" · ", parts);
 
@@ -1392,11 +1327,16 @@ internal sealed class MainWindow : Window
         grid.Children.Add(name);
 
         var version = UiKit.Text(
-            entry.Outdated ? $"{entry.InstalledText} → {entry.Latest}" : entry.InstalledText,
+            entry.VersionText,
             10.5,
             entry.Outdated ? Theme.Attention : Theme.Secondary,
             entry.Outdated ? FontWeights.Medium : null,
             Theme.Mono);
+        if (entry.Blocked is not null)
+        {
+            version.ToolTip = $"最新の {entry.LatestPublished} は {entry.Blocked} が必要です。" +
+                (entry.Latest is null ? "この DSH で使える版が見つかりません。" : "互換の版を表示しています。");
+        }
         version.Margin = new Thickness(10, 0, 10, 0);
         version.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(version, 1);
@@ -1412,7 +1352,14 @@ internal sealed class MainWindow : Window
         }
         else
         {
-            var state = UiKit.Text(entry.Ahead ? "先行版" : entry.FromRegistry ? "最新" : entry.SourceLabel, 10, Theme.Muted);
+            var state = UiKit.Text(
+                entry.Ahead ? "先行版"
+                    : entry.OlderThanLatest ? "互換版"
+                    : entry.IncompatibleLatest ? "非互換"
+                    : entry.FromRegistry ? "最新"
+                    : entry.SourceLabel,
+                10,
+                Theme.Muted);
             state.MinWidth = 56;
             state.TextAlignment = TextAlignment.Right;
             state.HorizontalAlignment = HorizontalAlignment.Right;
@@ -1461,8 +1408,8 @@ internal sealed class MainWindow : Window
         var confirm = ConfirmWindow.Ask(this,
             picks.Count == 1 ? $"{picks[0].Name} を更新しますか" : $"プラグイン {picks.Count} 件を更新しますか",
             picks.Count == 1
-                ? $"{picks[0].InstalledText} から {picks[0].Latest} に更新します。互換性は DSH が検査し、合わなければ元に戻ります。"
-                : "選んだプラグインを最新版にします。互換性は DSH が検査し、合わなければ元に戻ります。",
+                ? $"{picks[0].InstalledText} から {picks[0].Latest} に更新します。{CompatibilityNote()}"
+                : $"選んだプラグインを DSH と互換の版にします。{CompatibilityNote()}",
             plan + "\n\n反映には DSH の再起動が必要です。",
             picks.Count == 1 ? "更新" : $"{picks.Count} 件を更新");
         if (!confirm) return;
@@ -1488,6 +1435,15 @@ internal sealed class MainWindow : Window
         {
             ConfirmWindow.Info(this, machine.DisplayName, message);
         }
+    }
+
+    /// <summary>Which DSH the offered versions were checked against, for the confirmation body.</summary>
+    private string CompatibilityNote()
+    {
+        var runtime = _pluginReport?.DshVersion;
+        return string.IsNullOrEmpty(runtime)
+            ? "互換性は DSH が検査し、合わなければ元に戻ります。"
+            : $"DSH {runtime} と互換の最新版を選んでいます。互換性は DSH が検査し、合わなければ元に戻ります。";
     }
 
     private void RenderPluginStatus()
@@ -1607,29 +1563,41 @@ internal sealed class MainWindow : Window
         catch (Exception error) { ConfirmWindow.Info(this, machine.DisplayName, error.Message); }
     }
 
-    /// <summary>Open this PC's DSH as its installed browser web app (PWA); it is not tied to a machine row.</summary>
+    /// <summary>Open the selected machine's DSH as its installed browser web app (PWA).</summary>
     private async void OpenPwa() => await OpenPwaAsync();
 
     private bool _pwaOpening;
     private bool _authOpening;
 
-    /// <summary>Opens the PWA and mints a browser session first when the profile is not authenticated.</summary>
+    /// <summary>
+    /// Opens the PWA of the selected machine. The local DSH gets a browser session minted first;
+    /// a remote DSH is opened in the app installed for the address it printed at startup, because
+    /// its loopback address is on the other machine and cannot be opened from here.
+    /// </summary>
     internal async Task OpenPwaAsync()
     {
         if (_pwaOpening) return;
-        var local = _config.LocalMachine;
-        var app = BrowserApps.Find(local);
-        if (app is null)
-        {
-            ExplainMissingPwa(local);
-            return;
-        }
-
         _pwaOpening = true;
         try
         {
-            var result = await PwaAuth.OpenAsync(local, app);
-            if (!result.Ok) ConfirmWindow.Info(this, "PWA を開く", result.Message);
+            var machine = Selected();
+            var (app, url) = await ResolvePwaAsync(machine);
+            if (app is null)
+            {
+                ExplainMissingPwa(machine, url);
+                return;
+            }
+
+            if (machine.Kind == MachineKind.Local)
+            {
+                var result = await PwaAuth.OpenAsync(machine, app);
+                if (!result.Ok) ConfirmWindow.Info(this, "PWA を開く", result.Message);
+            }
+            else
+            {
+                var (ok, message) = BrowserApps.Launch(app);
+                if (!ok) ConfirmWindow.Info(this, "PWA を開く", message);
+            }
         }
         finally
         {
@@ -1637,8 +1605,25 @@ internal sealed class MainWindow : Window
         }
     }
 
+    /// <summary>The installed app for the machine and the address it was resolved from, or nulls.</summary>
+    private static async Task<(BrowserAppInfo? App, string? Url)> ResolvePwaAsync(Machine machine)
+    {
+        if (machine.Kind == MachineKind.Local) return (BrowserApps.Find(machine), machine.TargetUrl);
+
+        // hosts.json without a URL: the address the remote DSH printed at startup is the only one
+        // this PC can open (Tailscale Serve, --public-url, ...). RemoteUrlsAsync drops loopback
+        // addresses (they belong to the remote host) and the one-time token.
+        var urls = await AuthUrls.RemoteUrlsAsync(machine);
+        foreach (var url in urls)
+        {
+            var app = BrowserApps.FindForUrl(url);
+            if (app is not null) return (app, url);
+        }
+        return (null, urls.FirstOrDefault());
+    }
+
     /// <summary>Tell the user how to install the web app, and open the URL in the default browser.</summary>
-    internal void ExplainMissingPwa(Machine local)
+    internal void ExplainMissingPwa(Machine machine, string? url)
     {
         if (BrowserApps.Installations().Count == 0)
         {
@@ -1646,11 +1631,22 @@ internal sealed class MainWindow : Window
                 "PWA に対応したブラウザが見つかりません。Chromium 系のブラウザをインストールし、DSH の画面から「アプリとしてインストール」で追加してください。");
             return;
         }
+
+        var subject = machine.Kind == MachineKind.Local ? "このPCの DSH" : $"{machine.DisplayName} の DSH";
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            ConfirmWindow.Info(this, "PWA が見つかりません",
+                machine.Kind == MachineKind.Local
+                    ? "このPCの DSH の URL を確認できませんでした。"
+                    : $"{subject} の URL を確認できませんでした。hosts.json の url か、起動ログの `dsh web: …` の行を確認してください。");
+            return;
+        }
+
         var proceed = ConfirmWindow.Ask(this, "PWA が見つかりません",
-            "このPCの DSH はブラウザの PWA（アプリ）としてインストールされていません。お使いのブラウザでこの URL を開き、「アプリとしてインストール」（または「アプリをインストール」）で追加すると、ここから直接開けます。",
-            local.TargetUrl, "ブラウザで開く", "閉じる");
+            $"{subject} はブラウザの PWA（アプリ）としてインストールされていません。お使いのブラウザでこの URL を開き、「アプリとしてインストール」（または「アプリをインストール」）で追加すると、ここから直接開けます。",
+            url, "ブラウザで開く", "閉じる");
         if (!proceed) return;
-        var (ok, message) = BrowserApps.OpenInBrowser(local.TargetUrl);
+        var (ok, message) = BrowserApps.OpenInBrowser(url);
         if (!ok) ConfirmWindow.Info(this, "PWA を開く", message);
     }
 

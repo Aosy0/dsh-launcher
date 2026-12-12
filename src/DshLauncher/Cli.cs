@@ -782,6 +782,7 @@ internal static class Cli
                     machine = machine.Name,
                     displayName = machine.DisplayName,
                     profile = report.Profile,
+                    dshVersion = report.DshVersion,
                     directory = report.Directory,
                     outdated = outdated.Count,
                     plugins = report.Packages,
@@ -789,7 +790,8 @@ internal static class Cli
             }
             else
             {
-                Console.WriteLine($"{machine.DisplayName} · プロファイル {report.Profile} · {report.Packages.Count} 件");
+                var runtime = report.DshVersion is null ? "" : $" · DSH {report.DshVersion}";
+                Console.WriteLine($"{machine.DisplayName} · プロファイル {report.Profile}{runtime} · {report.Packages.Count} 件");
                 foreach (var entry in report.Packages)
                 {
                     Console.WriteLine($"  {entry.Name,-34} {entry.VersionText}");
