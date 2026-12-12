@@ -1,0 +1,38 @@
+name: macos-build
+
+# Builds the macOS app on every change to mac/ (and the version source) so a
+# release does not discover a compile error for the first time.
+on:
+  pull_request:
+    paths:
+      - "mac/**"
+      - "src/DshLauncher/DshLauncher.csproj"
+      - ".github/workflows/macos-build.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "mac/**"
+      - "src/DshLauncher/DshLauncher.csproj"
+      - ".github/workflows/macos-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Build and verify
+        working-directory: mac
+        run: |
+          chmod +x ./check.sh
+          ./check.sh
