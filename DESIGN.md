@@ -163,8 +163,12 @@ Chromium 系ブラウザの「アプリとしてインストール」で作っ�
   選択行の展開・マシン別トレイサブメニューには出さない。
 - **名前**: 「PWA を開く」。ユーザー向けの文言は**特定ブラウザ名を出さず「ブラウザ」に統一**する
   （環境によって使うブラウザが違うため）。
-- **対象ブラウザ**: Chromium 系（Chrome / Edge / Brave / Chromium）。Firefox など Web アプリを
+- **対象ブラウザ**: Chromium 系（Chrome / Edge / Brave / Vivaldi / Chromium）。Firefox など Web アプリを
   インストールできないブラウザは対象外。Brave は Beta / Dev / Nightly も探索する。
+- **どのブラウザで開くか**: 複数のブラウザ（同一ブラウザの複数プロファイルも）に同じ PWA があれば、
+  プロファイルの `History` の**更新時刻**が最新のもの（＝最近使ったブラウザ）を選ぶ。中身は読まない。
+  固定したいときは `hosts.json` のマシンに `"pwa": "Vivaldi"` のようにブラウザ名を書き、そのブラウザに
+  PWA が無くなった場合だけ最近使ったものに戻す（`Machine.Pwa`）。
 - **起動方式**: ブラウザ同梱の app launcher（`chrome_proxy.exe` / `msedge_proxy.exe`。無ければブラウザ exe）に
   `--profile-directory="Profile N" --app-id=<id>` を渡す。Start Menu のブラウザのアプリショートカットと同じ行。
 - **app id の算出**: Chromium の Web App ID は `GenerateId(SHA256(manifest_id))`。
@@ -295,7 +299,7 @@ v1 への指摘「機能に対してウィンドウが贅沢（リッチすぎ�
 - 起動方式: `hc` があれば herdr-app 経由、無ければ可視コンソール（前回方針を踏襲）
 - PWA を開く: **選択中のマシン**をボトムバー右＋トレイ最上位から開く（名前は「PWA を開く」、UI は「ブラウザ」表記）。
   ローカルは `127.0.0.1`、リモートは `hosts.json` の `url` → 起動ログの非ループバック URL を使う。
-  URL → app id を二重 SHA-256 で算出し、Chromium 系ブラウザ（Chrome / Edge / Brave / Chromium）から
+  URL → app id を二重 SHA-256 で算出し、Chromium 系ブラウザ（Chrome / Edge / Brave / Vivaldi / Chromium）から
   検出した Web アプリを同梱の proxy exe で起動する。未インストール時は URL をブラウザで開いて案内する（5.7）
 - 新しいブラウザの認証 URL: 起動ログの `dsh web: …?token=…` を拾い、**稼働中のサーバーが 3xx
   （`Set-Cookie: dsh-auth-…` 付き）を返すものだけ**を発行する（5.8）。検証クライアントは Cookie を保持しない。

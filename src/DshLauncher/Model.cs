@@ -25,6 +25,10 @@ internal sealed class Machine
     public string Profile { get; set; } = "web";
     public int Port { get; set; } = 3080;
     public string? Url { get; set; }
+
+    /// <summary>Browser label to use for the PWA when several browsers have it (empty = most recently used).</summary>
+    public string? Pwa { get; set; }
+
     public bool Pinned { get; set; } = true;
     public Dictionary<string, string> Environment { get; set; } = new();
 

@@ -38,10 +38,14 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   リモートは `hosts.json` の `url` → 起動ログの非ループバック URL の順に候補を出し、その origin の app id で
   インストール済みのアプリを開く。無ければ URL をブラウザで開いてインストールを案内し、**リモートのループバック URL は
   開かない**（この PC からは届かない）。
-  対象は Chromium 系（Chrome / Edge / Brave / Chromium、Brave は Beta/Dev/Nightly も）。検出は各ブラウザの
+  対象は Chromium 系（Chrome / Edge / Brave / Vivaldi / Chromium、Brave は Beta/Dev/Nightly も）。検出は各ブラウザの
   `<User Data>\<Profile>\Web Applications\_crx_<id>`（Edge は `_crx__<id>`）、起動はブラウザ同梱の proxy
   （`chrome_proxy.exe` / `msedge_proxy.exe`）に `--profile-directory` `--app-id`。app id は manifest id の
-  **二重 SHA-256**。`.lnk` 解析・ブラウザ内部 DB は使わない。検出は `dshl pwa --json`（`browser` / `browsers`）。
+  **二重 SHA-256**。`.lnk` 解析・ブラウザ内部 DB の中身は使わない（選定にプロファイルの `History` の
+  更新時刻だけ見る）。検出は `dshl pwa --json`（`browser` / `browsers`）。
+  複数のブラウザ（同一ブラウザの複数プロファイルも）に同じ PWA があると、最後に使ったブラウザ
+  （`History` の更新時刻が最新）を選ぶ。固定するには `hosts.json` のマシンに `"pwa": "Vivaldi"` の
+  ようにブラウザ名を書く（そのブラウザに PWA が無くなれば最近使ったものに戻る）。
   **ユーザー向け文言は特定ブラウザ名を出さず「ブラウザ」に統一**する。
 - **PWA の初回認証**: 401 を検知したら `PwaAuth.cs` が `$DSH_HOME/.credentials.yaml` の browser-session secret から
   署名クッキー（`dsh-auth-*`）を生成し、非表示のアプリウィンドウ＋一時ローカルページでブラウザに設定して開き直す。

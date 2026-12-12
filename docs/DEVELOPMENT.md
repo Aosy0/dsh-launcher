@@ -161,12 +161,15 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
       （1 つのボタンで、選択中のマシンの PWA を開く）。
     - ローカルは `127.0.0.1`、リモートは `hosts.json` の `url` → 起動ログの非ループバック URL の順に
       app id を探す。無ければ URL をブラウザで開いて案内し、リモートのループバックは開かない。
-    - 対象は Chromium 系（Chrome / Edge / Brave / Chromium。Brave は Beta/Dev/Nightly も）。
+    - 対象は Chromium 系（Chrome / Edge / Brave / Vivaldi / Chromium。Brave は Beta/Dev/Nightly も）。
+      同じ PWA が複数にあればプロファイルの `History` 更新時刻が最新のブラウザを選び、`hosts.json` の
+      `pwa`（ブラウザ名）で固定できる。
       ユーザー向け文言は特定ブラウザ名を出さず「ブラウザ」に統一する。
     - app id = `GenerateId(SHA256(manifest id))` = **二重 SHA-256**（先頭16バイトを a–p へ）。
       DSH の manifest は `start_url: "./"` なので manifest id は URL のディレクトリ（既定 `http://host:port/`）。
     - 判定は各ブラウザの `<User Data>\<Profile>\Web Applications\_crx_<id>`（Edge は `_crx__<id>`）/
-      `Manifest Resources\<id>` の実フォルダのみ。`.lnk` 解析・ブラウザ内部 DB は使わない（壊れやすい）。
+      `Manifest Resources\<id>` の実フォルダのみ。`.lnk` 解析・ブラウザ内部 DB の中身は使わない
+      （選定は `History` の更新時刻だけ。壊れやすい解析はしない）。
     - 起動はブラウザ同梱の proxy（`chrome_proxy.exe` / `msedge_proxy.exe`）に
       `--profile-directory="Profile N" --app-id=<id>`。無ければブラウザ exe。
     - ローカル DSH は `127.0.0.1` / `localhost` の両表記を試す。

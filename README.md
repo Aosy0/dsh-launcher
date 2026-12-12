@@ -96,7 +96,7 @@ cd mac
 |---|---|---|
 | この PC の DSH を起動 / 停止 | Node.js 24.9 以上と `dsh`（`npm i -g @deepseek-ai/dsh`） | 同左 |
 | リモートの DSH を操作 | `~/.ssh/config` のホストエイリアス（鍵認証） | 同左 |
-| PWA を開く | Chromium 系ブラウザ（Chrome / Edge / Brave など）で DSH を「アプリとしてインストール」したもの | 同左（Chrome / Brave / Vivaldi / Edge） |
+| PWA を開く | Chromium 系ブラウザ（Chrome / Edge / Brave / Vivaldi など）で DSH を「アプリとしてインストール」したもの | 同左（Chrome / Brave / Vivaldi / Edge） |
 | ビルド | .NET 9 SDK（配布版のビルド時） | Xcode Command Line Tools |
 
 ## はじめかた
@@ -219,7 +219,10 @@ dsh web は起動時に一度だけ `dsh web: <url>?token=...` を出力する�
 （リモートの `127.0.0.1` はこの PC から届かないので開かない）。
 検出は Chromium 系ブラウザの `<User Data>\<Profile>\Web Applications\_crx_<id>`
 （Edge は `_crx__<id>`）で行い、`chrome_proxy.exe` / `msedge_proxy.exe` に
-`--profile-directory` と `--app-id` を渡して起動する。初回認証（401）は
+`--profile-directory` と `--app-id` を渡して起動する。同じ PWA が複数のブラウザ（同一ブラウザの
+複数プロファイルも）にある場合は、プロファイルの履歴ファイルの更新時刻が新しい＝最近使った
+ブラウザを選ぶ。固定するには `hosts.json` のマシンに `"pwa": "Vivaldi"` のようにブラウザ名を書く。
+初回認証（401）は
 `$DSH_HOME/.credentials.yaml` の browser-session secret から署名クッキーを再生成し、
 非表示のアプリウィンドウ＋一時ローカルページで設定してから開き直す。
 

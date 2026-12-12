@@ -1616,7 +1616,7 @@ internal sealed class MainWindow : Window
         var urls = await AuthUrls.RemoteUrlsAsync(machine);
         foreach (var url in urls)
         {
-            var app = BrowserApps.FindForUrl(url);
+            var app = BrowserApps.FindForUrl(url, machine.Pwa);
             if (app is not null) return (app, url);
         }
         return (null, urls.FirstOrDefault());
