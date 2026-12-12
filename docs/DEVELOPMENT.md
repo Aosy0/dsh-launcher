@@ -55,7 +55,7 @@ dotnet publish -c Release -r win-x64 --self-contained false `
 配布物は GitHub Actions が作る。**タグと csproj の `<Version>` は一致させる**（ワークフローが検証して失敗する）。
 macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージョン番号は持たない）。
 `release.yml` は Windows と macOS の両方をビルドし、1 つの Release に添付する。macOS は
-`macos-14` ランナーで `mac/build.sh` を実行し、`DSHLauncher-<ver>-mac-<arch>.zip` を作る。
+`macos-15` ランナーで `mac/build.sh` を実行し、`DSHLauncher-<ver>-mac-<arch>.zip` を作る。
 手元で確認する場合も同じ `mac/build.sh` を使う。
 
 ### Actions の Run workflow からリリースする（エージェント不要）
@@ -79,7 +79,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
   git push origin vX.Y.Z` でタグを push すると、従来のタグ push 経路でリリースできる
 - 自己完結 exe、framework-dependent exe、`install.ps1`、`SHA256SUMS.txt` を作り、
   Release を作成して `.github/release-header.md` を本文の先頭に置く
-- macOS の `DSHLauncher-<ver>-mac-<arch>.zip` も同じ Release に添付する（`macos-14`）
+- macOS の `DSHLauncher-<ver>-mac-<arch>.zip` も同じ Release に添付する（`macos-15`）
 - `dist\dshl.exe` はこの経路では更新しない。配布物は Release のアセット。必要なときだけ
   手元で publish する（下記）
 - Run workflow は `github-actions[bot]` 名義で PR を作る。PR のコミットは bot に attribution
@@ -107,7 +107,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 5. Actions が自動で実行される:
    - 自己完結の単一 exe `dshl-<ver>-win-x64.exe`（約 70MB、.NET 不要）
    - framework-dependent `dshl-<ver>-win-x64-framework-dependent.exe`（約 0.5MB）
-   - macOS `DSHLauncher-<ver>-mac-<arch>.zip`（`macos-14`、ad-hoc 署名）
+   - macOS `DSHLauncher-<ver>-mac-<arch>.zip`（`macos-15`、ad-hoc 署名）
    - `install.ps1` と `SHA256SUMS.txt`
    を添付した Release を作成（`gh release create --generate-notes`）
    インストール先には `install.ps1` / `update.cmd` / `uninstall.cmd` が置かれ、実行ポリシーに関係なく更新・削除できる
@@ -456,7 +456,7 @@ dshl stop lab --config /tmp/dshl-lab.json --json      # ポートが閉じ、pli
 ### 配布
 
 - `.github/workflows/release.yml` が `v*` タグ push または手動実行で Windows と macOS の両方を
-  ビルドし、1 つの GitHub Release に添付する。macOS は `macos-14` ランナーで `mac/build.sh` を
+  ビルドし、1 つの GitHub Release に添付する。macOS は `macos-15` ランナーで `mac/build.sh` を
   実行し、`DSHLauncher-<version>-mac-<arch>.zip` を `mac/dist` からアップロードする。
 - 自動更新は `releases/latest` の `SHA256SUMS.txt` と zip を使う。タグと csproj の
   `<Version>` が一致しないとリリースジョブが失敗する。

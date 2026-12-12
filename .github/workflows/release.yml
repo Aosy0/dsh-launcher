@@ -244,7 +244,7 @@ jobs:
   macos:
     needs: prepare
     if: always() && (github.event_name == 'push' || (needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true'))
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       TAG: ${{ github.event_name == 'push' && github.ref_name || needs.prepare.outputs.tag }}
     steps:
