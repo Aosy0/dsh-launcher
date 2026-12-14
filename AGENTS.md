@@ -97,6 +97,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   `pnpm update --latest` は使わない）、`link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
   （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
   適用後は DSH の再起動で反映する。Windows はリモートも SSH 越しに同じプローブを行う。
+  更新前にはインストール済み版の要件も判定し、DSH と非互換で更新先があるプラグインがあれば
+  先に更新する（DSH は pnpm が触った非互換プラグインがあると更新操作全体を拒否するため）。
   macOS はローカルのみ（リモートのプラグイン更新は未対応）。
 - **低い整合性ラベルに注意**: リポジトリが低い整合性（`icacls .` の `Mandatory Label\Low`）の場所にあると、
   dshl から起動した子プロセスも低い整合性になり、`%APPDATA%` / `%TEMP%` に書けず

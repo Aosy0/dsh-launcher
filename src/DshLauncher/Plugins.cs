@@ -46,6 +46,12 @@ internal sealed class PluginEntry
     public bool OlderThanLatest => FromRegistry && Latest is not null && LatestPublished is not null
         && DshUpdates.Compare(LatestPublished, Latest) > 0;
 
+    /// <summary>インストール済み package.json の DSH 互換要件（検査用）。</summary>
+    internal List<string> Requirements { get; set; } = new();
+
+    /// <summary>インストール済みの版がこの DSH と非互換（プロファイル起動時に無効化される）。</summary>
+    internal bool IncompatibleInstalled { get; set; }
+
     /// <summary>dist-tags の latest はあるが、この DSH で使える版が見つからない。</summary>
     public bool IncompatibleLatest => FromRegistry && Latest is null && LatestPublished is not null;
 
@@ -131,6 +137,14 @@ internal static class Plugins
         await Task.WhenAll(new Task[] { probe, runtime }).ConfigureAwait(false);
         var report = await probe.ConfigureAwait(false);
         report.DshVersion = await runtime.ConfigureAwait(false);
+
+        if (report.Error is null && report.DshVersion is not null)
+        {
+            foreach (var entry in report.Packages)
+            {
+                entry.IncompatibleInstalled = entry.Requirements.Count > 0 && !Satisfies(report.DshVersion, entry.Requirements);
+            }
+        }
 
         if (report.Error is not null)
         {
@@ -329,6 +343,9 @@ internal static class Plugins
         return requirements;
     }
 
+    private static bool Satisfies(string runtime, List<string> requirements) =>
+        Satisfies(runtime, requirements.Select(range => (Field: "", Range: range)).ToList());
+
     private static bool Satisfies(string runtime, List<(string Field, string Range)> requirements)
     {
         foreach (var (_, range) in requirements)
@@ -442,7 +459,13 @@ internal static class Plugins
                 Directory = result.Dir,
                 Error = result.Error,
                 Packages = result.Packages
-                    .Select(item => new PluginEntry { Name = item.Name, Spec = item.Spec, Version = string.IsNullOrEmpty(item.Version) ? null : item.Version })
+                    .Select(item => new PluginEntry
+                    {
+                        Name = item.Name,
+                        Spec = item.Spec,
+                        Version = string.IsNullOrEmpty(item.Version) ? null : item.Version,
+                        Requirements = item.Requirements ?? new(),
+                    })
                     .ToList(),
             };
         }
@@ -472,10 +495,27 @@ internal static class Plugins
               for (let i = 0; i < names.length; i++) {
                 const name = names[i];
                 let version = null;
+                let requirements = null;
                 try {
-                  version = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8')).version || null;
+                  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8'));
+                  version = manifest.version || null;
+                  const engines = manifest.engines;
+                  if (engines && typeof engines.dsh === 'string' && engines.dsh.trim()) {
+                    requirements = [engines.dsh.trim()];
+                  } else if (manifest.peerDependencies && typeof manifest.peerDependencies === 'object') {
+                    const peers = Object.keys(manifest.peerDependencies);
+                    const found = [];
+                    for (let j = 0; j < peers.length; j++) {
+                      const peer = peers[j];
+                      const range = manifest.peerDependencies[peer];
+                      if ((peer === '@deepseek-ai/dsh' || peer.indexOf('@deepseek-ai/dsh-') === 0) && typeof range === 'string' && range.trim()) {
+                        found.push(range.trim());
+                      }
+                    }
+                    requirements = found;
+                  }
                 } catch (e) { }
-                out.packages.push({ name: name, spec: String(deps[name]), version: version });
+                out.packages.push({ name: name, spec: String(deps[name]), version: version, requirements: requirements });
               }
             } catch (e) {
               out.error = String((e && e.message) || e);
@@ -556,5 +596,6 @@ internal static class Plugins
         public string Name { get; set; } = "";
         public string Spec { get; set; } = "";
         public string? Version { get; set; }
+        public List<string>? Requirements { get; set; }
     }
 }

@@ -1472,14 +1472,30 @@ internal sealed class MainWindow : Window
     {
         if (_pluginLoading || picks.Count == 0) return;
 
-        var plan = string.Join("\n", picks.Select(pick => $"dsh plugin --profile {machine.Profile} add {pick.Name}@{pick.Latest}"));
+        // DSH は更新で pnpm が触ったプラグインが非互換だと操作全体を拒否する。
+        // 既に非互換で更新先があるプラグインを先に更新し、無関係な更新が巻き込まれるのを防ぐ。
+        var landmines = _pluginReport?.Packages.Where(entry => entry.Outdated && entry.IncompatibleInstalled)
+            ?? Enumerable.Empty<PluginEntry>();
+        var targets = picks.Concat(landmines)
+            .GroupBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .OrderBy(entry => entry.IncompatibleInstalled ? 0 : 1)
+            .ToList();
+        var added = targets
+            .Where(target => !picks.Any(pick => string.Equals(pick.Name, target.Name, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        var note = added.Count == 0
+            ? ""
+            : $"\nDSH {_pluginReport?.DshVersion} と非互換の {string.Join("、", added.Select(entry => entry.Name))} も先に更新します。";
+
+        var plan = string.Join("\n", targets.Select(target => $"dsh plugin --profile {machine.Profile} add {target.Name}@{target.Latest}"));
         var confirm = ConfirmWindow.Ask(this,
-            picks.Count == 1 ? $"{picks[0].Name} を更新しますか" : $"プラグイン {picks.Count} 件を更新しますか",
-            picks.Count == 1
-                ? $"{picks[0].InstalledText} から {picks[0].Latest} に更新します。{CompatibilityNote()}"
-                : $"選んだプラグインを DSH と互換の版にします。{CompatibilityNote()}",
+            targets.Count == 1 ? $"{targets[0].Name} を更新しますか" : $"プラグイン {targets.Count} 件を更新しますか",
+            targets.Count == 1
+                ? $"{targets[0].InstalledText} から {targets[0].Latest} に更新します。{CompatibilityNote()}{note}"
+                : $"選んだプラグインを DSH と互換の版にします。{CompatibilityNote()}{note}",
             plan + "\n\n反映には DSH の再起動が必要です。",
-            picks.Count == 1 ? "更新" : $"{picks.Count} 件を更新");
+            targets.Count == 1 ? "更新" : $"{targets.Count} 件を更新");
         if (!confirm) return;
 
         _pluginLoading = true;
@@ -1493,7 +1509,7 @@ internal sealed class MainWindow : Window
             RenderPluginStatus();
         });
 
-        var (ok, message) = await Plugins.UpdateAsync(machine, picks, progress.Report);
+        var (ok, message) = await Plugins.UpdateAsync(machine, targets, progress.Report);
         _pluginLoading = false;
         _pluginStatus = ok ? message : "";
 
