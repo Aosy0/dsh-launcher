@@ -33,9 +33,9 @@ internal sealed class DshVersionInfo
 /// DSH itself (the `@deepseek-ai/dsh` npm package), not the launcher exe: the launcher reads the
 /// installed version (locally from the package next to the dsh shim, on SSH machines through
 /// `dsh --version`), compares it with every published dist-tag (`latest`, `next`, `alpha`, …) and
-/// picks the newest one — pre-release channels included. Updates stop the local DSH, run
-/// `npm install -g`, and start it again when it was running before; remote machines are checked
-/// only because their npm prefix differs per host (they keep the existing `setup --install` flow).
+/// picks the newest one — pre-release channels included. Updates stop that machine's DSH (locally
+/// or through the remote helper over SSH), run `npm install -g` into the same npm prefix, and start
+/// it again when it was running before.
 /// </summary>
 internal static class DshUpdates
 {
@@ -307,6 +307,9 @@ internal static class DshUpdates
     public static async Task<(bool Ok, string Message)> InstallAsync(
         Machine machine, string version, Action<string>? progress = null)
     {
+        if (machine.Kind != MachineKind.Local)
+            return await InstallRemoteAsync(machine, version, progress).ConfigureAwait(false);
+
         var wasRunning = Ports.ListenerPid(machine.Port) is not null;
         if (wasRunning)
         {
@@ -358,6 +361,100 @@ internal static class DshUpdates
                 $"別の場所の dsh が優先されている可能性があります（{InstallCommandLine(version)}）。");
         }
         return (true, $"DSH {installed} に更新しました。{(wasRunning ? "起動し直しています。" : "")}");
+    }
+
+    /// <summary>Remote update: same stop → install → verify → start through SSH and the remote helper.</summary>
+    private static async Task<(bool Ok, string Message)> InstallRemoteAsync(
+        Machine machine, string version, Action<string>? progress)
+    {
+        var status = await Remote.ActionAsync(machine, "status").ConfigureAwait(false);
+        if (!status.Ok)
+            return (false, $"状態を確認できませんでした（{status.Message}）。");
+
+        var wasRunning = status.Message == "running";
+        if (wasRunning)
+        {
+            progress?.Invoke("停止しています");
+            var stop = await Remote.ActionAsync(machine, "stop").ConfigureAwait(false);
+            if (!stop.Ok)
+                return (false, $"停止に失敗したため更新しませんでした（{stop.Message}）。");
+        }
+
+        progress?.Invoke($"{version} をインストールしています");
+        var alias = machine.SshAlias ?? machine.Name;
+        AppendLog($"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} {InstallCommandLine(version)} ({machine.Id}, remote {alias})");
+        var (exit, output) = await RemoteNpmInstallAsync(machine, version).ConfigureAwait(false);
+        AppendLog(output.TrimEnd());
+        AppendLog($"=== exit {exit}");
+
+        if (exit != 0)
+        {
+            if (wasRunning) await Remote.ActionAsync(machine, "start").ConfigureAwait(false);
+            var tail = Tail(output, 6);
+            var detail = tail.Length == 0 ? "" : "\n" + tail;
+            return (false,
+                $"npm install に失敗しました（終了コード {exit}）。{(wasRunning ? "元のバージョンで起動し直しました。" : "")}{detail}");
+        }
+
+        var installed = await VersionAsync(machine).ConfigureAwait(false);
+        if (wasRunning)
+        {
+            progress?.Invoke("起動しています");
+            var start = await Remote.ActionAsync(machine, "start").ConfigureAwait(false);
+            if (!start.Ok)
+            {
+                return (false, $"DSH {installed ?? version} に更新しましたが、起動に失敗しました（{start.Message}）。");
+            }
+        }
+
+        if (installed is null)
+        {
+            return (true, $"DSH {version} に更新しました（バージョンは確認できませんでした）。");
+        }
+        if (!VersionEquals(installed, version))
+        {
+            return (false,
+                $"npm install は成功しましたが、dsh --version は {installed} のままです。" +
+                $"別の場所の dsh が優先されている可能性があります（{InstallCommandLine(version)}）。");
+        }
+        return (true, $"DSH {installed} に更新しました。{(wasRunning ? "起動し直しています。" : "")}");
+    }
+
+    /// <summary>
+    /// Runs `npm install -g @deepseek-ai/dsh@&lt;version&gt;` on a remote machine. POSIX hosts install
+    /// into the npm prefix the resolved `dsh` already lives in, so an older copy elsewhere cannot
+    /// keep shadowing the new one.
+    /// </summary>
+    private static async Task<(int Exit, string Output)> RemoteNpmInstallAsync(Machine machine, string version)
+    {
+        var alias = machine.SshAlias ?? machine.Name;
+        var spec = $"{Package}@{version}";
+        if (machine.Platform == "windows")
+        {
+            var quoted = "'" + spec.Replace("'", "''") + "'";
+            var script = string.Join("\n", new[]
+            {
+                "$ErrorActionPreference = 'Continue'",
+                "$npm = Get-Command npm.cmd -ErrorAction SilentlyContinue",
+                "if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }",
+                "if (-not $npm) { Write-Output 'npm not found on this machine'; exit 127 }",
+                $"& $npm.Source install -g {quoted} 2>&1 | ForEach-Object {{ $_.ToString() }}",
+                "exit $LASTEXITCODE",
+            });
+            var (exit, stdout, stderr) = await Ssh.RunPowerShellAsync(alias, script, 600).ConfigureAwait(false);
+            return (exit, stdout + stderr);
+        }
+
+        var posix = string.Join("\n", new[]
+        {
+            Ssh.PosixPath,
+            "d=$(command -v dsh) || { echo 'dsh not found on this machine (check the remote PATH)' >&2; exit 127; }",
+            "prefix=$(cd \"$(dirname \"$d\")/..\" 2>/dev/null && pwd)",
+            "if [ -n \"$prefix\" ] && [ -w \"$prefix\" ]; then set -- --prefix \"$prefix\"; fi",
+            $"npm install -g \"$@\" '{spec.Replace("'", "'\\''")}' 2>&1",
+        });
+        var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 600, posix).ConfigureAwait(false);
+        return (code, outText + errText);
     }
 
     private static string NpmArguments(string npm, string rest)

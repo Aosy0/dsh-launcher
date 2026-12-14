@@ -585,14 +585,14 @@ internal sealed class MainWindow : Window
     /// <summary>Called from the tray menu: confirm and update the local DSH.</summary>
     internal void InstallAvailableDshUpdate()
     {
-        if (DshUpdateAvailable(_config.LocalMachine) && !_updatingDsh) _ = UpdateDshAsync();
+        if (DshUpdateAvailable(_config.LocalMachine) && !_updatingDsh) _ = UpdateDshAsync(_config.LocalMachine);
     }
 
     /// <summary>Quietly checks each machine the first time its detail is expanded.</summary>
     private void EnsureDshCheck(Machine machine)
     {
         if (_dshCache.ContainsKey(machine.Id) || _checkingDsh.Contains(machine.Id)) return;
-        if (_updatingDsh && machine.Kind == MachineKind.Local) return;
+        if (_updatingDsh) return;
         _ = CheckDshVersionAsync(machine, manual: false);
     }
 
@@ -600,7 +600,7 @@ internal sealed class MainWindow : Window
     private async Task CheckDshVersionAsync(Machine machine, bool manual)
     {
         if (_checkingDsh.Contains(machine.Id)) return;
-        if (_updatingDsh && machine.Kind == MachineKind.Local) return;
+        if (_updatingDsh) return;
         _checkingDsh.Add(machine.Id);
         if (machine.Kind == MachineKind.Local) _lastDshCheck = DateTime.UtcNow;
         try
@@ -618,15 +618,14 @@ internal sealed class MainWindow : Window
             // so the detail does not flicker and still shows the installed version.
             var merged = MergeDshInfo(DshInfoFor(machine), info);
             _dshCache[machine.Id] = merged;
+            _checkingDsh.Remove(machine.Id);
             if (_busy.Count == 0) RebuildList();
             if (!manual) return;
             var title = machine.Kind == MachineKind.Local ? "DSH の更新" : $"{machine.DisplayName} の DSH";
             if (info.Error is not null) ConfirmWindow.Info(this, title, info.Error);
             else if (merged.IsNewer)
             {
-                var prerelease = DshUpdates.IsPrerelease(merged.Target) ? "プレリリースです。" : "";
-                ConfirmWindow.Info(this, title,
-                    $"DSH {merged.Target}{ChannelLabel(merged.Channel)} が利用可能です（現在 {merged.Current}）。{prerelease}");
+                if (ConfirmDshUpdate(machine, merged)) await ApplyDshUpdateAsync(machine, merged);
             }
             else ConfirmWindow.Info(this, title, $"最新です（DSH {merged.Current}）。");
         }
@@ -659,11 +658,29 @@ internal sealed class MainWindow : Window
             ? ""
             : $"（{channel}）";
 
-    /// <summary>Confirm, then stop → npm install -g → verify → start the local DSH.</summary>
-    private async Task UpdateDshAsync()
+    /// <summary>Confirmation dialog for a newer DSH on that machine (local or over SSH).</summary>
+    private bool ConfirmDshUpdate(Machine machine, DshVersionInfo info)
+    {
+        var current = info.Current!;
+        var latest = info.Target!;
+        var channel = info.Channel;
+        var title = machine.Kind == MachineKind.Local ? "DSH の更新" : $"{machine.DisplayName} の DSH";
+        var receipt = $"現在 {current} → {latest}{ChannelLabel(channel)}\n{DshUpdates.InstallCommandLine(latest)}";
+        var body = $"DSH {latest}{ChannelLabel(channel)} が利用可能です（現在 {current}）。\n\n";
+        body += machine.Kind == MachineKind.Local
+            ? "DSH を停止して npm install -g を実行し、終わったら起動し直します。実行中のセッションは中断され、ページは再接続します。"
+            : $"{machine.DisplayName} で SSH 経由で DSH を停止して npm install -g を実行し、終わったら起動し直します。実行中のセッションは中断され、ページは再接続します。";
+        if (DshUpdates.IsPrerelease(latest))
+        {
+            body += $"\n\n{latest} はプレリリースです（{channel ?? "latest"} チャネル）。";
+        }
+        return ConfirmWindow.Ask(this, title, body, receipt, "DSH を更新");
+    }
+
+    /// <summary>Confirm, then stop → npm install -g → verify → start DSH on the selected machine.</summary>
+    private async Task UpdateDshAsync(Machine machine)
     {
         if (_updatingDsh) return;
-        var machine = _config.LocalMachine;
         var info = DshInfoFor(machine);
         if (info is not { IsNewer: true, Target: not null, Current: not null })
         {
@@ -671,18 +688,15 @@ internal sealed class MainWindow : Window
             return;
         }
 
-        var current = info.Current;
-        var latest = info.Target;
-        var channel = info.Channel;
-        var receipt = $"現在 {current} → {latest}{ChannelLabel(channel)}\n{DshUpdates.InstallCommandLine(latest)}";
-        var body = "DSH を停止して npm install -g を実行し、終わったら起動し直します。実行中のセッションは中断され、ページは再接続します。";
-        if (DshUpdates.IsPrerelease(latest))
-        {
-            body += $"\n\n{latest} はプレリリースです（{channel ?? "latest"} チャネル）。";
-        }
-        var confirmed = ConfirmWindow.Ask(this, $"DSH {latest} に更新しますか", body, receipt, "DSH を更新");
-        if (!confirmed) return;
+        if (!ConfirmDshUpdate(machine, info)) return;
+        await ApplyDshUpdateAsync(machine, info);
+    }
 
+    private async Task ApplyDshUpdateAsync(Machine machine, DshVersionInfo info)
+    {
+        if (_updatingDsh) return;
+        var current = info.Current!;
+        var latest = info.Target!;
         _updatingDsh = true;
         _statusProgress.Visibility = Visibility.Visible;
         _busy[machine.Id] = ("DSH 更新", DateTime.UtcNow);
@@ -693,8 +707,10 @@ internal sealed class MainWindow : Window
         {
             var result = await DshUpdates.InstallAsync(machine, latest);
             message = result.Message;
-            var installed = DshUpdates.CachedVersion;
-            _lastDshCheck = DateTime.UtcNow;
+            var installed = machine.Kind == MachineKind.Local
+                ? DshUpdates.CachedVersion
+                : await DshUpdates.VersionAsync(machine);
+            if (machine.Kind == MachineKind.Local) _lastDshCheck = DateTime.UtcNow;
             var nextCurrent = installed ?? current;
             var stillNewer = DshUpdates.Compare(latest, nextCurrent) > 0;
             var previous = DshInfoFor(machine);
@@ -721,7 +737,8 @@ internal sealed class MainWindow : Window
         }
 
         await RefreshAsync();
-        ConfirmWindow.Info(this, "DSH の更新", message);
+        var title = machine.Kind == MachineKind.Local ? "DSH の更新" : $"{machine.DisplayName} の DSH";
+        ConfirmWindow.Info(this, title, message);
     }
 
     private Border BuildFilterRow()
@@ -1102,12 +1119,12 @@ internal sealed class MainWindow : Window
         dshRow.Children.Add(versionText);
 
         Action dshAction;
-        if (machine.Kind == MachineKind.Local && dshInfo is { IsNewer: true })
+        if (dshInfo is { IsNewer: true })
         {
-            var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(), 26, 11);
+            var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(machine), 26, 11);
             Grid.SetColumn(update, 2);
             dshRow.Children.Add(update);
-            dshAction = () => _ = UpdateDshAsync();
+            dshAction = () => _ = UpdateDshAsync(machine);
         }
         else
         {

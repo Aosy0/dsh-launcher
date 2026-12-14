@@ -219,7 +219,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
       GUI の `OnExit` で `SshTunnels.DisposeAll()`。CLI は `--tunnel` で Ctrl+C まで維持し、
       ssh が死んだら「SSH トンネルが切れました。」で exit 1。ポートは 13080 から空きを探す。
       リモートの URL はこの PC のブラウザ専用（他端末からは開けない）。
-15. **DSH 本体の更新はローカルだけ（版確認はリモートも）・版を固定**（`DshUpdate.cs`）:
+15. **DSH 本体の更新（ローカル・リモートとも対応）・版を固定**（`DshUpdate.cs`）:
     - 最新版は npm レジストリの **dist-tags**（`https://registry.npmjs.org/-/package/@deepseek-ai/dsh/dist-tags`）
       から取る。すべてのタグ（`latest` / `next` / `alpha` …）を semver で比べ、最も新しい版を候補にする
       （プレリリースも対象。同値なら `latest` を優先）。`latest` 固定にしないのは、`next` にだけ
@@ -235,7 +235,9 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
     - npm は `%ProgramFiles%\nodejs\npm.cmd` → `%APPDATA%\npm\npm.cmd` → `where npm` の順で解決し、
       **cmd.exe の `/c` で引用符を二重にする**（`/d /c ""C:\Program Files\nodejs\npm.cmd" install -g …"`）。
       `ProcessStartInfo.ArgumentList` で `/c` に渡すと引用符が壊れる。
-    - リモートは対応しない（ホストごとに npm prefix が違う。`setup --install` が受け持つ）。
+    - リモートも GUI から更新できる。SSH 経由で同じヘルパーの status / stop → `npm install -g`
+      （POSIX は `dsh` と同じ npm prefix が書き込めれば `--prefix` に指定、Windows は PowerShell で
+      `npm.cmd` を優先）→ `dsh --version` で検証 → 稼働中だったときだけ start。CLI はローカルのみ。
       macOS は `DshUpdate.swift` で同じ流れ（npm は `DshResolver` が解決）。
     - Debug ビルドだけ `DSHL_DSH_LATEST`（最新版の差し替え）と `DSHL_DSH_NPM`（npm の差し替え）を読む。
       **リリースビルドには入らない**。実機確認はこの 2 つで行う。
@@ -329,8 +331,8 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 | 更新が「別の DSH Launcher が起動中」で止まる | 他のランチャー（トレイ常駐）を終了してから再実行。同一 exe がロックされている |
 | 更新後に起動しない | %TEMP%\dshl-update-* の状態を確認。exe が差し替わっていれば手動起動で復帰可能。ウイルス対策が exe をロックしていないか確認 |
 | ビルドし直した exe で SmartScreen の確認が出る | 未署名でハッシュが変わるため（旧 exe の評価は引き継がれない）。「詳細情報」→「実行」で進む。恒久対策はコード署名（未対応）。Defender の検出ではないことは `Get-MpThreatDetection` と `MpCmdRun -Scan -ScanType 3 -File <exe>` で確認できる |
-| 詳細に「DSH を更新」が出ない | `dshl dsh-update --check --json` の `current` / `target` を確認。npm レジストリに到達できるか、`%APPDATA%\npm\node_modules\@deepseek-ai\dsh\package.json` があるか（無ければ `dsh --version` にフォールバック） |
-| DSH の更新が「npm install に失敗」 | `%APPDATA%\DshLauncher\logs\dsh-update.log` の末尾を確認。`npm` が PATH か `%ProgramFiles%\nodejs\npm.cmd` にあるか。DSH は元の版で起動し直している |
+| 詳細に「DSH を更新」が出ない | ローカルは `dshl dsh-update --check --json` の `current` / `target`、リモートは「更新を確認」の結果を確認。npm レジストリに到達できるか、ローカルは `%APPDATA%\npm\node_modules\@deepseek-ai\dsh\package.json` があるか（無ければ `dsh --version` にフォールバック）、リモートは `dsh --version` が取れるか |
+| DSH の更新が「npm install に失敗」 | `%APPDATA%\DshLauncher\logs\dsh-update.log` の末尾を確認。ローカルは `npm` が PATH か `%ProgramFiles%\nodejs\npm.cmd` にあるか、リモートは SSH 越しに `dsh` と `npm` が見つかるか。DSH は元の版で起動し直している |
 | DSH の更新が「別の場所の dsh が優先」 | インストール先（npm prefix）と起動している `dsh.cmd` がずれている。`where dsh` と `npm config get prefix` を比べる |
 | 更新が「停止に失敗したため更新しませんでした（port still in use）」 | ランチャーが DSH のワークスペース（例: `dsh-launcher\dist`）の中から起動され、Windows サンドボックスで **Low 整合性**になっている。Low からは Medium の DSH を `taskkill` できず（"not found"）、`schtasks` の作成・実行・終了も拒否される。`%LOCALAPPDATA%\Programs\DshLauncher\dshl.exe`（ワークスペース外）から起動する。判別はフォルダの `icacls` に `Mandatory Label\Low` があるか、起動したプロセスの整合性（Medium=8192 / Low=4096） |
 ## 既知の未対応
@@ -341,7 +343,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
 - GUI からのリモートセットアップ実行の実機確認（CLI では検証済み）
 - アプリ終了時にトレイを残すか終了するかの設定
 - macOS 版のプラグイン更新のリモート対応（今はローカルのみ）
-- リモートマシンの DSH 本体更新（`setup` で導入し、更新は `setup --install` が受け持つ）
+- リモートマシンの DSH 本体更新の GUI 実機確認（実装済み、CLI はローカルのみ）
 
 ## macOS 版（mac/）
 
