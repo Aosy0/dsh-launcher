@@ -219,7 +219,7 @@ macOS 版も同じ `<Version>` を `mac/build.sh` が読む（個別のバージ
       GUI の `OnExit` で `SshTunnels.DisposeAll()`。CLI は `--tunnel` で Ctrl+C まで維持し、
       ssh が死んだら「SSH トンネルが切れました。」で exit 1。ポートは 13080 から空きを探す。
       リモートの URL はこの PC のブラウザ専用（他端末からは開けない）。
-15. **DSH 本体の更新はローカルだけ・版を固定**（`DshUpdate.cs`）:
+15. **DSH 本体の更新はローカルだけ（版確認はリモートも）・版を固定**（`DshUpdate.cs`）:
     - 最新版は npm レジストリの **dist-tags**（`https://registry.npmjs.org/-/package/@deepseek-ai/dsh/dist-tags`）
       から取る。すべてのタグ（`latest` / `next` / `alpha` …）を semver で比べ、最も新しい版を候補にする
       （プレリリースも対象。同値なら `latest` を優先）。`latest` 固定にしないのは、`next` にだけ

@@ -127,7 +127,7 @@ internal static class Plugins
     {
         progress?.Invoke("プラグインの一覧を読み込み中…");
         var probe = ProbeAsync(machine);
-        var runtime = RuntimeVersionAsync(machine);
+        var runtime = DshUpdates.VersionAsync(machine);
         await Task.WhenAll(new Task[] { probe, runtime }).ConfigureAwait(false);
         var report = await probe.ConfigureAwait(false);
         report.DshVersion = await runtime.ConfigureAwait(false);
@@ -182,7 +182,7 @@ internal static class Plugins
 
             progress?.Invoke($"{pick.Name} を {version} に更新中…");
             var spec = $"{pick.Name}@{version}";
-            var (exit, output) = await RunDshAsync(machine, new[] { "plugin", "--profile", machine.Profile, "add", spec });  // ponytail: 1 件ずつ順に実行する。並列にすると package.json の書き込みが衝突する
+            var (exit, output) = await DshUpdates.RunDshAsync(machine, new[] { "plugin", "--profile", machine.Profile, "add", spec });  // ponytail: 1 件ずつ順に実行する。並列にすると package.json の書き込みが衝突する
             if (exit != 0)
             {
                 failures.Add($"{pick.Name}: {Tail(output, 4)}");
@@ -383,34 +383,6 @@ internal static class Plugins
         }
     }
 
-    /// <summary>The DSH version the plugin gate runs against on that machine; null when unknown.</summary>
-    private static async Task<string?> RuntimeVersionAsync(Machine machine)
-    {
-        try
-        {
-            if (machine.Kind == MachineKind.Local) return await Task.Run(() => DshUpdates.LocalVersion()).ConfigureAwait(false);
-            var (exit, output) = await RunDshAsync(machine, new[] { "--version" }).ConfigureAwait(false);
-            return exit == 0 ? VersionToken(output) : null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string? VersionToken(string output)
-    {
-        foreach (var raw in output.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var value = raw.TrimStart('v', 'V');
-            if (value.Length >= 5 && char.IsDigit(value[0]) && value.Count(character => character == '.') >= 2)
-            {
-                return value;
-            }
-        }
-        return null;
-    }
-
     private sealed class LatestChoice
     {
         public LatestChoice(string? version, string? published, string? blocked)
@@ -551,86 +523,6 @@ internal static class Plugins
             return (-1, error.Message);
         }
     }
-
-    /// <summary>そのマシンで <c>dsh plugin …</c> を実行する。</summary>
-    private static async Task<(int Exit, string Output)> RunDshAsync(Machine machine, string[] arguments)
-    {
-        if (machine.Kind == MachineKind.Local)
-        {
-            var line = Quote(Local.DshCommand()) + " " + string.Join(" ", arguments.Select(Quote));
-            return await Task.Run(() => RunCaptured("cmd", new[] { "/d", "/c", line }, 300_000)).ConfigureAwait(false);
-        }
-
-        var alias = machine.SshAlias ?? machine.Name;
-        var args = string.Join(" ", arguments.Select(argument => $"'{argument.Replace("'", "'\\''")}'"));
-        if (machine.Platform == "windows")
-        {
-            var script = string.Join("\n", new[]
-            {
-                "$ErrorActionPreference = 'Continue'",
-                "$dsh = Join-Path $env:APPDATA 'npm\\dsh.cmd'",
-                "if (-not (Test-Path $dsh)) { $dsh = 'dsh' }",
-                $"& $dsh {args}",
-                "exit $LASTEXITCODE",
-            });
-            var (exit, stdout, stderr) = await Ssh.RunPowerShellAsync(alias, script, 300).ConfigureAwait(false);
-            return (exit, stdout + stderr);
-        }
-
-        var posix = string.Join("\n", new[]
-        {
-            Ssh.PosixPath,
-            "d=$(command -v dsh) || { echo 'dsh not found on this machine (check the remote PATH)' >&2; exit 127; }",
-            $"\"$d\" {args}",
-            "exit $?",
-        });
-        var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 300, posix).ConfigureAwait(false);
-        return (code, outText + errText);
-    }
-
-    private static (int Exit, string Output) RunCaptured(string file, string[] arguments, int timeoutMs)
-    {
-        try
-        {
-            var info = new ProcessStartInfo(file)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8,
-                StandardErrorEncoding = System.Text.Encoding.UTF8,
-            };
-            foreach (var argument in arguments)
-            {
-                info.ArgumentList.Add(argument);
-            }
-
-            using var process = Process.Start(info);
-            if (process is null)
-            {
-                return (-1, $"{file} を起動できませんでした");
-            }
-
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(timeoutMs))
-            {
-                try { process.Kill(true); } catch { }
-                return (-2, $"{timeoutMs / 1000} 秒で応答しませんでした");
-            }
-
-            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
-        }
-        catch (Exception error)
-        {
-            return (-1, error.Message);
-        }
-    }
-
-    /// <summary>cmd.exe の引数用に引用する（空白や記号を含むパス対策）。</summary>
-    private static string Quote(string value) =>
-        value.Length > 0 && value.IndexOfAny(new[] { ' ', '\t', '&', '(', ')', '^' }) < 0 ? value : $"\"{value}\"";
 
     private static string Tail(string text, int lines)
     {

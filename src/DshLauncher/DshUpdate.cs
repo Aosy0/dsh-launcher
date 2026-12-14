@@ -31,11 +31,11 @@ internal sealed class DshVersionInfo
 
 /// <summary>
 /// DSH itself (the `@deepseek-ai/dsh` npm package), not the launcher exe: the launcher reads the
-/// installed version from the package next to the dsh shim it starts, compares it with every
-/// published dist-tag (`latest`, `next`, `alpha`, …) and picks the newest one — pre-release channels
-/// included — then updates by stopping the local DSH, running `npm install -g`, and starting it again
-/// when it was running before. Only the local machine is handled — remote machines keep the existing
-/// `setup --install` flow because their npm prefix differs per host.
+/// installed version (locally from the package next to the dsh shim, on SSH machines through
+/// `dsh --version`), compares it with every published dist-tag (`latest`, `next`, `alpha`, …) and
+/// picks the newest one — pre-release channels included. Updates stop the local DSH, run
+/// `npm install -g`, and start it again when it was running before; remote machines are checked
+/// only because their npm prefix differs per host (they keep the existing `setup --install` flow).
 /// </summary>
 internal static class DshUpdates
 {
@@ -206,6 +206,33 @@ internal static class DshUpdates
     public static async Task<DshVersionInfo> CheckAsync()
     {
         var current = await Task.Run(() => LocalVersion());
+        return await CompareAsync(current).ConfigureAwait(false);
+    }
+
+    /// <summary>Same check against the DSH installed on any machine (SSH runs `dsh --version` there).</summary>
+    public static async Task<DshVersionInfo> CheckAsync(Machine machine)
+    {
+        var current = await VersionAsync(machine).ConfigureAwait(false);
+        return await CompareAsync(current).ConfigureAwait(false);
+    }
+
+    /// <summary>The DSH version installed on that machine; null when it cannot be read.</summary>
+    public static async Task<string?> VersionAsync(Machine machine)
+    {
+        try
+        {
+            if (machine.Kind == MachineKind.Local) return await Task.Run(() => LocalVersion()).ConfigureAwait(false);
+            var (exit, output) = await RunDshAsync(machine, new[] { "--version" }).ConfigureAwait(false);
+            return exit == 0 ? VersionToken(output) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<DshVersionInfo> CompareAsync(string? current)
+    {
         var tags = await DistTagsAsync();
         var target = tags is null ? null : SelectTarget(tags);
         var newer = current is not null && target is not null && Compare(target.Value.Version, current) > 0;
@@ -341,6 +368,99 @@ internal static class DshUpdates
             ? $"/d /c \"\"{npm}\" {rest}\""
             : $"/d /c \"{npm} {rest}\"";
     }
+
+    /// <summary>そのマシンで <c>dsh …</c> を実行する（ローカルは cmd、リモートは SSH）。</summary>
+    public static async Task<(int Exit, string Output)> RunDshAsync(Machine machine, string[] arguments)
+    {
+        if (machine.Kind == MachineKind.Local)
+        {
+            var line = Quote(Local.DshCommand()) + " " + string.Join(" ", arguments.Select(Quote));
+            return await Task.Run(() => RunCaptured("cmd", new[] { "/d", "/c", line }, 300_000)).ConfigureAwait(false);
+        }
+
+        var alias = machine.SshAlias ?? machine.Name;
+        var args = string.Join(" ", arguments.Select(argument => $"'{argument.Replace("'", "'\\''")}'"));
+        if (machine.Platform == "windows")
+        {
+            var script = string.Join("\n", new[]
+            {
+                "$ErrorActionPreference = 'Continue'",
+                "$dsh = Join-Path $env:APPDATA 'npm\\dsh.cmd'",
+                "if (-not (Test-Path $dsh)) { $dsh = 'dsh' }",
+                $"& $dsh {args}",
+                "exit $LASTEXITCODE",
+            });
+            var (exit, stdout, stderr) = await Ssh.RunPowerShellAsync(alias, script, 300).ConfigureAwait(false);
+            return (exit, stdout + stderr);
+        }
+
+        var posix = string.Join("\n", new[]
+        {
+            Ssh.PosixPath,
+            "d=$(command -v dsh) || { echo 'dsh not found on this machine (check the remote PATH)' >&2; exit 127; }",
+            $"\"$d\" {args}",
+            "exit $?",
+        });
+        var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 300, posix).ConfigureAwait(false);
+        return (code, outText + errText);
+    }
+
+    private static string? VersionToken(string output)
+    {
+        foreach (var raw in output.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var value = raw.TrimStart('v', 'V');
+            if (value.Length >= 5 && char.IsDigit(value[0]) && value.Count(character => character == '.') >= 2)
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static (int Exit, string Output) RunCaptured(string file, string[] arguments, int timeoutMs)
+    {
+        try
+        {
+            var info = new ProcessStartInfo(file)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            foreach (var argument in arguments)
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            using var process = Process.Start(info);
+            if (process is null)
+            {
+                return (-1, $"{file} を起動できませんでした");
+            }
+
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(timeoutMs))
+            {
+                try { process.Kill(true); } catch { }
+                return (-2, $"{timeoutMs / 1000} 秒で応答しませんでした");
+            }
+
+            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        }
+        catch (Exception error)
+        {
+            return (-1, error.Message);
+        }
+    }
+
+    /// <summary>cmd.exe の引数用に引用する（空白や記号を含むパス対策）。</summary>
+    private static string Quote(string value) =>
+        value.Length > 0 && value.IndexOfAny(new[] { ' ', '\t', '&', '(', ')', '^' }) < 0 ? value : $"\"{value}\"";
 
     private static (int Exit, string Output) RunCapture(string file, string arguments, int timeoutMs)
     {

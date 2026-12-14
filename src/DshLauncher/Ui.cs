@@ -337,12 +337,10 @@ internal sealed class MainWindow : Window
     private bool _refreshing;
     private bool _checkingUpdate;
     private bool _updating;
-    private bool _checkingDsh;
     private bool _updatingDsh;
     private UpdateInfo? _update;
-    private string? _dshVersion;
-    private string? _dshLatest;
-    private string? _dshChannel;
+    private readonly Dictionary<string, DshVersionInfo> _dshCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _checkingDsh = new(StringComparer.OrdinalIgnoreCase);
     private readonly TextBlock _updateText = UiKit.Text("", 10.5, Theme.Positive, family: Theme.Mono);
     private readonly Border _updateHost;
 
@@ -371,11 +369,14 @@ internal sealed class MainWindow : Window
 
     public UpdateInfo? AvailableUpdate => _update;
 
-    /// <summary>Newer DSH version on the registry, or null when the local DSH is current/unknown.</summary>
-    public string? AvailableDshUpdate => DshUpdateAvailable ? _dshLatest : null;
+    /// <summary>Newer DSH version on the registry for the local machine, or null when current/unknown.</summary>
+    public string? AvailableDshUpdate =>
+        DshUpdateAvailable(_config.LocalMachine) ? DshInfoFor(_config.LocalMachine)?.Target : null;
 
-    private bool DshUpdateAvailable =>
-        _dshVersion is not null && _dshLatest is not null && DshUpdates.Compare(_dshLatest, _dshVersion) > 0;
+    private bool DshUpdateAvailable(Machine machine) => DshInfoFor(machine) is { IsNewer: true, Target: not null };
+
+    private DshVersionInfo? DshInfoFor(Machine machine) =>
+        _dshCache.TryGetValue(machine.Id, out var info) ? info : null;
 
     public MainWindow(LauncherConfig config, string? configPath)
     {
@@ -459,9 +460,10 @@ internal sealed class MainWindow : Window
             {
                 _ = CheckForUpdatesAsync(manual: false, notify: true);
             }
-            if (!_checkingDsh && !_updatingDsh && (DateTime.UtcNow - _lastDshCheck).TotalHours >= 6)
+            var localMachine = _config.LocalMachine;
+            if (!_checkingDsh.Contains(localMachine.Id) && !_updatingDsh && (DateTime.UtcNow - _lastDshCheck).TotalHours >= 6)
             {
-                _ = CheckDshVersionAsync(manual: false);
+                _ = CheckDshVersionAsync(localMachine, manual: false);
             }
             if ((DateTime.UtcNow - _lastRefresh).TotalSeconds < 4) return;
             await RefreshAsync();
@@ -474,8 +476,8 @@ internal sealed class MainWindow : Window
         _ = Task.Delay(TimeSpan.FromSeconds(6)).ContinueWith(_ =>
             Dispatcher.Invoke(() => _ = CheckForUpdatesAsync(manual: false, notify: true)));
 
-        // DSH itself: show the installed version and badge a newer one as soon as the window is up.
-        _ = CheckDshVersionAsync(manual: false);
+        // DSH itself: show the local installed version as soon as the window is up.
+        _ = CheckDshVersionAsync(_config.LocalMachine, manual: false);
 
         // Plugin versions feed the badge in the machine detail, so check the local
         // machine quietly instead of waiting for someone to open the page.
@@ -578,46 +580,77 @@ internal sealed class MainWindow : Window
 
     // ------------------------------------------------------------ DSH updates
 
-    internal void RequestDshUpdateCheck() => _ = CheckDshVersionAsync(manual: true);
+    internal void RequestDshUpdateCheck() => _ = CheckDshVersionAsync(_config.LocalMachine, manual: true);
 
     /// <summary>Called from the tray menu: confirm and update the local DSH.</summary>
     internal void InstallAvailableDshUpdate()
     {
-        if (_dshLatest is not null && !_updatingDsh) _ = UpdateDshAsync();
+        if (DshUpdateAvailable(_config.LocalMachine) && !_updatingDsh) _ = UpdateDshAsync();
     }
 
-    /// <summary>Reads the installed and latest DSH versions; their comparison drives the badge and links.</summary>
-    private async Task CheckDshVersionAsync(bool manual)
+    /// <summary>Quietly checks each machine the first time its detail is expanded.</summary>
+    private void EnsureDshCheck(Machine machine)
     {
-        if (_checkingDsh || _updatingDsh) return;
-        _checkingDsh = true;
-        _lastDshCheck = DateTime.UtcNow;
+        if (_dshCache.ContainsKey(machine.Id) || _checkingDsh.Contains(machine.Id)) return;
+        if (_updatingDsh && machine.Kind == MachineKind.Local) return;
+        _ = CheckDshVersionAsync(machine, manual: false);
+    }
+
+    /// <summary>Reads the installed and latest DSH versions; their comparison drives the detail row and links.</summary>
+    private async Task CheckDshVersionAsync(Machine machine, bool manual)
+    {
+        if (_checkingDsh.Contains(machine.Id)) return;
+        if (_updatingDsh && machine.Kind == MachineKind.Local) return;
+        _checkingDsh.Add(machine.Id);
+        if (machine.Kind == MachineKind.Local) _lastDshCheck = DateTime.UtcNow;
         try
         {
-            var info = await DshUpdates.CheckAsync();
-            // A transient failure (offline registry, unreadable install) keeps the last known values,
-            // so the badge does not flicker and the detail keeps showing the installed version.
-            if (info.Current is not null) _dshVersion = info.Current;
-            if (info.Target is not null)
+            DshVersionInfo info;
+            try
             {
-                _dshLatest = info.Target;
-                _dshChannel = info.Channel;
+                info = await DshUpdates.CheckAsync(machine);
             }
+            catch (Exception error)
+            {
+                info = new DshVersionInfo { Error = error.Message };
+            }
+            // A transient failure (offline registry, unreadable install) keeps the last known values,
+            // so the detail does not flicker and still shows the installed version.
+            var merged = MergeDshInfo(DshInfoFor(machine), info);
+            _dshCache[machine.Id] = merged;
             if (_busy.Count == 0) RebuildList();
             if (!manual) return;
-            if (info.Error is not null) ConfirmWindow.Info(this, "DSH の更新", info.Error);
-            else if (info.IsNewer)
+            var title = machine.Kind == MachineKind.Local ? "DSH の更新" : $"{machine.DisplayName} の DSH";
+            if (info.Error is not null) ConfirmWindow.Info(this, title, info.Error);
+            else if (merged.IsNewer)
             {
-                var prerelease = DshUpdates.IsPrerelease(info.Target) ? "プレリリースです。" : "";
-                ConfirmWindow.Info(this, "DSH の更新",
-                    $"DSH {info.Target}{ChannelLabel(info.Channel)} が利用可能です（現在 {info.Current}）。{prerelease}");
+                var prerelease = DshUpdates.IsPrerelease(merged.Target) ? "プレリリースです。" : "";
+                ConfirmWindow.Info(this, title,
+                    $"DSH {merged.Target}{ChannelLabel(merged.Channel)} が利用可能です（現在 {merged.Current}）。{prerelease}");
             }
-            else ConfirmWindow.Info(this, "DSH の更新", $"最新です（DSH {info.Current}）。");
+            else ConfirmWindow.Info(this, title, $"最新です（DSH {merged.Current}）。");
         }
         finally
         {
-            _checkingDsh = false;
+            _checkingDsh.Remove(machine.Id);
         }
+    }
+
+    private static DshVersionInfo MergeDshInfo(DshVersionInfo? previous, DshVersionInfo next)
+    {
+        var current = next.Current ?? previous?.Current;
+        var target = next.Target ?? previous?.Target;
+        var channel = next.Target is not null ? next.Channel : previous?.Channel;
+        var newer = current is not null && target is not null && DshUpdates.Compare(target, current) > 0;
+        return new DshVersionInfo
+        {
+            Current = current,
+            Target = target,
+            Channel = channel,
+            Tags = next.Tags.Count > 0 ? next.Tags : previous?.Tags ?? next.Tags,
+            IsNewer = newer,
+            Error = next.Error,
+        };
     }
 
     /// <summary>Dist-tag shown beside a version; `latest` needs no label.</summary>
@@ -630,20 +663,22 @@ internal sealed class MainWindow : Window
     private async Task UpdateDshAsync()
     {
         if (_updatingDsh) return;
-        if (!DshUpdateAvailable)
+        var machine = _config.LocalMachine;
+        var info = DshInfoFor(machine);
+        if (info is not { IsNewer: true, Target: not null, Current: not null })
         {
-            await CheckDshVersionAsync(manual: true);
+            await CheckDshVersionAsync(machine, manual: true);
             return;
         }
 
-        var machine = _config.LocalMachine;
-        var current = _dshVersion ?? "不明";
-        var latest = _dshLatest!;
-        var receipt = $"現在 {current} → {latest}{ChannelLabel(_dshChannel)}\n{DshUpdates.InstallCommandLine(latest)}";
+        var current = info.Current;
+        var latest = info.Target;
+        var channel = info.Channel;
+        var receipt = $"現在 {current} → {latest}{ChannelLabel(channel)}\n{DshUpdates.InstallCommandLine(latest)}";
         var body = "DSH を停止して npm install -g を実行し、終わったら起動し直します。実行中のセッションは中断され、ページは再接続します。";
         if (DshUpdates.IsPrerelease(latest))
         {
-            body += $"\n\n{latest} はプレリリースです（{_dshChannel ?? "latest"} チャネル）。";
+            body += $"\n\n{latest} はプレリリースです（{channel ?? "latest"} チャネル）。";
         }
         var confirmed = ConfirmWindow.Ask(this, $"DSH {latest} に更新しますか", body, receipt, "DSH を更新");
         if (!confirmed) return;
@@ -659,10 +694,20 @@ internal sealed class MainWindow : Window
             var result = await DshUpdates.InstallAsync(machine, latest);
             message = result.Message;
             var installed = DshUpdates.CachedVersion;
-            if (installed is not null) _dshVersion = installed;
             _lastDshCheck = DateTime.UtcNow;
+            var nextCurrent = installed ?? current;
+            var stillNewer = DshUpdates.Compare(latest, nextCurrent) > 0;
+            var previous = DshInfoFor(machine);
             // A successful install clears the offer; a failed verification keeps it for a retry.
-            if (DshUpdates.VersionEquals(_dshVersion, latest)) _dshLatest = _dshVersion;
+            _dshCache[machine.Id] = new DshVersionInfo
+            {
+                Current = nextCurrent,
+                Target = stillNewer ? latest : nextCurrent,
+                Channel = stillNewer ? previous?.Channel : null,
+                Tags = previous?.Tags ?? new Dictionary<string, string>(),
+                IsNewer = stillNewer,
+                Error = null,
+            };
         }
         catch (Exception error)
         {
@@ -1018,54 +1063,60 @@ internal sealed class MainWindow : Window
         factsText.Margin = new Thickness(0, 6, 0, 0);
         stack.Children.Add(factsText);
 
-        // DSH itself: installed version, the newer one when published, and one action for both.
-        if (machine.Kind == MachineKind.Local)
+        // DSH itself: installed version, the newer one when published, and one action per machine.
+        EnsureDshCheck(machine);
+        var dshRow = new Grid();
+        dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var dshLabel = UiKit.Text("DSH", 10.5, Theme.Muted);
+        dshLabel.Margin = new Thickness(0, 0, 8, 0);
+        dshRow.Children.Add(dshLabel);
+
+        var dshInfo = DshInfoFor(machine);
+        var checking = _checkingDsh.Contains(machine.Id);
+        TextBlock versionText;
+        if (dshInfo is null || (dshInfo.Current is null && checking))
         {
-            var dshRow = new Grid();
-            dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            dshRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var dshLabel = UiKit.Text("DSH", 10.5, Theme.Muted);
-            dshLabel.Margin = new Thickness(0, 0, 8, 0);
-            dshRow.Children.Add(dshLabel);
-
-            TextBlock versionText;
-            if (_dshVersion is null)
-            {
-                versionText = UiKit.Text("バージョンを確認できません", 10.5, Theme.Muted);
-            }
-            else if (DshUpdateAvailable)
-            {
-                versionText = UiKit.Text($"{_dshVersion} → {_dshLatest}{ChannelLabel(_dshChannel)}", 10.5, Theme.Attention, FontWeights.Medium, Theme.Mono);
-            }
-            else if (_dshLatest is null)
-            {
-                versionText = UiKit.Text($"{_dshVersion}（最新を確認できません）", 10.5, Theme.Muted, family: Theme.Mono);
-            }
-            else
-            {
-                versionText = UiKit.Text($"{_dshVersion}（最新）", 10.5, Theme.Secondary, family: Theme.Mono);
-            }
-            Grid.SetColumn(versionText, 1);
-            dshRow.Children.Add(versionText);
-
-            Action dshAction;
-            if (DshUpdateAvailable)
-            {
-                var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(), 26, 11);
-                Grid.SetColumn(update, 2);
-                dshRow.Children.Add(update);
-                dshAction = () => _ = UpdateDshAsync();
-            }
-            else
-            {
-                var check = UiKit.Quiet("更新を確認", () => _ = CheckDshVersionAsync(manual: true), 10.5);
-                Grid.SetColumn(check, 2);
-                dshRow.Children.Add(check);
-                dshAction = () => _ = CheckDshVersionAsync(manual: true);
-            }
-            stack.Children.Add(UiKit.Tappable(dshRow, dshAction, 7));
+            versionText = UiKit.Text("確認中…", 10.5, Theme.Muted);
         }
+        else if (dshInfo.Current is null)
+        {
+            versionText = UiKit.Text("バージョンを確認できません", 10.5, Theme.Muted);
+            if (!string.IsNullOrEmpty(dshInfo.Error)) versionText.ToolTip = dshInfo.Error;
+        }
+        else if (dshInfo.IsNewer)
+        {
+            versionText = UiKit.Text($"{dshInfo.Current} → {dshInfo.Target}{ChannelLabel(dshInfo.Channel)}", 10.5, Theme.Attention, FontWeights.Medium, Theme.Mono);
+        }
+        else if (dshInfo.Target is null)
+        {
+            versionText = UiKit.Text($"{dshInfo.Current}（最新を確認できません）", 10.5, Theme.Muted, family: Theme.Mono);
+            if (!string.IsNullOrEmpty(dshInfo.Error)) versionText.ToolTip = dshInfo.Error;
+        }
+        else
+        {
+            versionText = UiKit.Text($"{dshInfo.Current}（最新）", 10.5, Theme.Secondary, family: Theme.Mono);
+        }
+        Grid.SetColumn(versionText, 1);
+        dshRow.Children.Add(versionText);
+
+        Action dshAction;
+        if (machine.Kind == MachineKind.Local && dshInfo is { IsNewer: true })
+        {
+            var update = UiKit.Button("DSH を更新", true, () => _ = UpdateDshAsync(), 26, 11);
+            Grid.SetColumn(update, 2);
+            dshRow.Children.Add(update);
+            dshAction = () => _ = UpdateDshAsync();
+        }
+        else
+        {
+            var check = UiKit.Quiet("更新を確認", () => _ = CheckDshVersionAsync(machine, manual: true), 10.5);
+            Grid.SetColumn(check, 2);
+            dshRow.Children.Add(check);
+            dshAction = () => _ = CheckDshVersionAsync(machine, manual: true);
+        }
+        stack.Children.Add(UiKit.Tappable(dshRow, dshAction, 7));
 
         var pluginRow = new Grid();
         pluginRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
