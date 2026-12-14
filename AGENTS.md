@@ -71,18 +71,21 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   macOS は `mac/Sources/DshLauncherMac/Update.swift`。同じ `releases/latest` / `SHA256SUMS.txt` を
   検証し、`.app` を `ditto` で差し替える一時シェルヘルパーを `nohup` で起動して再起動する。
   Release ワークフロー（`.github/workflows/release.yml`）が Windows と macOS の両方をビルドする。
-- **DSH 本体の更新**: `DshUpdate.cs`。npm レジストリの **dist-tags**（`latest` / `next` / `alpha` …）から
-  最も新しい版を選び（プレリリースも対象）、`dsh` シム隣の
-  `node_modules\@deepseek-ai\dsh\package.json` の版と比べる（読めない時だけ `dsh --version`）。
+- **DSH 本体の更新**: `DshUpdate.cs`。現行版はローカルなら `dsh` シム隣の
+  `node_modules\@deepseek-ai\dsh\package.json`（読めない時だけ `dsh --version`）、リモートは SSH 越しに
+  `dsh --version` で取る（`VersionAsync(machine)`）。npm レジストリの **dist-tags**
+  （`latest` / `next` / `alpha` …）から最も新しい版を選び（プレリリースも対象）、比べる。
   チャネル名は UI に併記する（`0.2.2-rc.3（next）`）。
-  新しければ選択行の詳細（ローカル）に「DSH を更新」ボタン、トレイに更新項目、CLI は
-  `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`。**一覧の行バッジとステータスバーには出さない**
-  （下部バーはランチャー自身の更新だけ。別のマシンを選んでいるのに DSH 更新が並ぶと紛らわしい）。
+  展開したマシン詳細に全マシンの現行版を出し、新しければ「現行 → 最新（チャネル）」と表示する。
+  新しければ詳細に「DSH を更新」ボタン（ローカル・リモート共通）、全マシンに「更新を確認」ボタン。トレイに更新項目、
+  CLI は `dshl dsh-update [--check] [--yes] [--dry-run] [--json]`（ローカルのみ）。
+  **一覧の行バッジとステータスバーには出さない**（下部バーはランチャー自身の更新だけ。別のマシンを選んでいるのに DSH 更新が並ぶと紛らわしい）。
   更新は**停止 → `npm install -g @deepseek-ai/dsh@<確認した版>`（版を固定）→ 検証 → 起動**
-  （稼働していなかったら起動しない。失敗時は元の版で起動し直す）。確認は起動直後と6時間ごと。
-  **ローカル専用**（リモートは `setup --install`）。macOS は `DshUpdate.swift`（npm は
-  `DshResolver` が nvm / `~/.npm-global` から解決）。Debug ビルドだけ
-  `DSHL_DSH_TAGS` / `DSHL_DSH_NPM` の試験用シームを持つ（`DSHL_DSH_LATEST` は単一タグ用）。
+  （稼働していなかったら起動しない。失敗時は元の版で起動し直す）。ローカルの確認は起動直後と6時間ごと
+  （リモートは詳細を開いたときと手動ボタン）。**更新インストールはローカルとリモートの両方に対応**
+  （リモートは SSH 経由で同じヘルパーの status / stop / start と、そのマシンの `dsh` と同じ npm prefix への `npm install -g` を実行）。
+  macOS は `DshUpdate.swift`（ローカルのみ、npm は `DshResolver` が nvm / `~/.npm-global` から解決）。
+  Debug ビルドだけ `DSHL_DSH_TAGS` / `DSHL_DSH_NPM` の試験用シームを持つ（`DSHL_DSH_LATEST` は単一タグ用）。
 
 - **プラグインの更新**: `Plugins.cs`（macOS は `Plugins.swift`）。`~/.dsh/profiles/<profile>/package.json` の依存と
   `node_modules/<name>/package.json` の版を node 1 本のプローブで読み（SSH は stdin 渡し）、
@@ -94,6 +97,8 @@ macOS 版は SwiftUI + AppKit のメニューバーアプリと CLI（`mac/`）�
   `pnpm update --latest` は使わない）、`link:` / `.tgz` / `github:` はピン留めとして最新確認しない。UI は行の詳細から開く別ページ
   （一覧の下部に「プラグイン N 件 · 更新 M 件」と「開く」）、CLI は `dshl plugins [machine] [--update [--yes]] [--json]`。
   適用後は DSH の再起動で反映する。Windows はリモートも SSH 越しに同じプローブを行う。
+  更新前にはインストール済み版の要件も判定し、DSH と非互換で更新先があるプラグインがあれば
+  先に更新する（DSH は pnpm が触った非互換プラグインがあると更新操作全体を拒否するため）。
   macOS はローカルのみ（リモートのプラグイン更新は未対応）。
 - **低い整合性ラベルに注意**: リポジトリが低い整合性（`icacls .` の `Mandatory Label\Low`）の場所にあると、
   dshl から起動した子プロセスも低い整合性になり、`%APPDATA%` / `%TEMP%` に書けず

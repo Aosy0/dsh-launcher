@@ -378,26 +378,31 @@ B（単一マシン型・タブ切替）は**マシン数が増えると破綻�
 
 ### 12.2 DSH 本体の更新（v0.1.17〜v0.1.18 / 2026-11-15）
 
-ランチャー自身（12.1）とは別に、起動対象の `@deepseek-ai/dsh`（この PC の npm グローバル）も
-GUI から更新できるようにする。
+ランチャー自身（12.1）とは別に、起動対象の `@deepseek-ai/dsh`（ローカルはこの PC の npm グローバル、
+リモートは SSH 越しにそのマシンの npm グローバル）も GUI から更新できるようにする。
 
 - **確認**: `https://registry.npmjs.org/-/package/@deepseek-ai/dsh/dist-tags` から**全 dist-tag**
   （`latest` / `next` / `alpha` …）を取得し、semver で最も新しい版を候補にする（**プレリリースも対象**。
-  同値なら `latest` を優先）。インストール済みの版は `dsh.cmd` の隣の
+  同値なら `latest` を優先）。ローカルのインストール済みの版は `dsh.cmd` の隣の
   `node_modules\@deepseek-ai\dsh\package.json` を読む（読めないときだけ `dsh --version`）。
+  リモートの現行版は SSH 越しに `dsh --version` で取得する。
   比較はプレリリース順序込みの semver（`0.2.2-rc.1 < 0.2.2-rc.3 < 0.2.2`）。
-  起動直後・6 時間ごと・手動で確認し、失敗はサイレント。
-- **マーク**: 選択中のローカル行の詳細にだけ出す。行バッジとステータスバーには出さない
+  ローカルは起動直後・6 時間ごと、リモートは詳細を開いたときと「更新を確認」ボタンで確認する。
+  取得失敗時は詳細に「バージョンを確認できません」と理由を出す（ポップアップはしない）。
+- **マーク**: 展開したマシンの詳細に全マシンの現行版を出す。新しければ
+  `0.2.2-rc.1 → 0.2.2-rc.3（next）` と合わせて出す。行バッジとステータスバーには出さない
   （下部バーはランチャー自身の更新だけ）。どのチャネルの版かは `0.2.2-rc.3（next）` のように併記する（`latest` は省略）。
-- **操作**: 選択中のローカル行の詳細に `0.2.2-rc.1 → 0.2.2-rc.3（next）` と「DSH を更新」ボタン。
+- **操作**: 全マシンの詳細に「DSH を更新」ボタン（新しければ）と「更新を確認」ボタン。
   プレリリースなら確認ダイアログにその旨を出す。トレイに `DSH <ver> に更新…` / `DSH の更新を確認…`、
-  CLI に `dshl dsh-update [--check] [--dry-run] [--json]`。
+  CLI に `dshl dsh-update [--check] [--dry-run] [--json]`（ローカルのみ）。
 - **更新**: 稼働中なら停止 → `npm install -g @deepseek-ai/dsh@<確認した版>`（版を固定して再現性を
-  優先。最大 10 分）→ `package.json` を読み直して版を検証 → 稼働中だったときだけ起動。
-  失敗時は元の版で起動し直し、理由と npm 出力の末尾 6 行を返す。npm の出力は
-  `%APPDATA%\DshLauncher\logs\dsh-update.log` に残す。
-- **範囲**: ローカルマシンのみ。リモートはホストごとに npm prefix が違うため `setup --install` が
-  受け持つ。macOS も同じ流れ（`DshUpdate.swift`、npm は `DshResolver` が解決）。
+  優先。最大 10 分）→ 版を検証（ローカルは `package.json`、リモートは `dsh --version`）→
+  稼働中だったときだけ起動。失敗時は元の版で起動し直し、理由と npm 出力の末尾 6 行を返す。
+  npm の出力はこの PC の `%APPDATA%\DshLauncher\logs\dsh-update.log` に残す。
+- **範囲**: 更新の適用はローカルとリモートマシンの両方。リモートは SSH 経由でランチャーの
+  ヘルパー（status / stop / start）と `npm install -g` を実行し、そのマシンの `dsh` と同じ
+  npm prefix へ入れる。macOS は同じ流れ（`DshUpdate.swift`、npm は `DshResolver` が解決、
+  確認・更新ともローカルのみ）。
 - **プレリリースの扱い**: 新しければ `next` / `alpha` なども候補にする（例: `latest` が
   `0.2.2-rc.1`、`next` が `0.2.2-rc.3` なら `next` を提示）。将来のメジャーのプレリリース
   （`1.0.0-alpha.1`）も semver 上は新しいので候補になり得るため、**どの版かは常に UI・確認

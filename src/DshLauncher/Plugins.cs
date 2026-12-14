@@ -46,6 +46,12 @@ internal sealed class PluginEntry
     public bool OlderThanLatest => FromRegistry && Latest is not null && LatestPublished is not null
         && DshUpdates.Compare(LatestPublished, Latest) > 0;
 
+    /// <summary>インストール済み package.json の DSH 互換要件（検査用）。</summary>
+    internal List<string> Requirements { get; set; } = new();
+
+    /// <summary>インストール済みの版がこの DSH と非互換（プロファイル起動時に無効化される）。</summary>
+    internal bool IncompatibleInstalled { get; set; }
+
     /// <summary>dist-tags の latest はあるが、この DSH で使える版が見つからない。</summary>
     public bool IncompatibleLatest => FromRegistry && Latest is null && LatestPublished is not null;
 
@@ -127,10 +133,18 @@ internal static class Plugins
     {
         progress?.Invoke("プラグインの一覧を読み込み中…");
         var probe = ProbeAsync(machine);
-        var runtime = RuntimeVersionAsync(machine);
+        var runtime = DshUpdates.VersionAsync(machine);
         await Task.WhenAll(new Task[] { probe, runtime }).ConfigureAwait(false);
         var report = await probe.ConfigureAwait(false);
         report.DshVersion = await runtime.ConfigureAwait(false);
+
+        if (report.Error is null && report.DshVersion is not null)
+        {
+            foreach (var entry in report.Packages)
+            {
+                entry.IncompatibleInstalled = entry.Requirements.Count > 0 && !Satisfies(report.DshVersion, entry.Requirements);
+            }
+        }
 
         if (report.Error is not null)
         {
@@ -182,7 +196,7 @@ internal static class Plugins
 
             progress?.Invoke($"{pick.Name} を {version} に更新中…");
             var spec = $"{pick.Name}@{version}";
-            var (exit, output) = await RunDshAsync(machine, new[] { "plugin", "--profile", machine.Profile, "add", spec });  // ponytail: 1 件ずつ順に実行する。並列にすると package.json の書き込みが衝突する
+            var (exit, output) = await DshUpdates.RunDshAsync(machine, new[] { "plugin", "--profile", machine.Profile, "add", spec });  // ponytail: 1 件ずつ順に実行する。並列にすると package.json の書き込みが衝突する
             if (exit != 0)
             {
                 failures.Add($"{pick.Name}: {Tail(output, 4)}");
@@ -329,6 +343,9 @@ internal static class Plugins
         return requirements;
     }
 
+    private static bool Satisfies(string runtime, List<string> requirements) =>
+        Satisfies(runtime, requirements.Select(range => (Field: "", Range: range)).ToList());
+
     private static bool Satisfies(string runtime, List<(string Field, string Range)> requirements)
     {
         foreach (var (_, range) in requirements)
@@ -381,34 +398,6 @@ internal static class Plugins
         {
             return null;
         }
-    }
-
-    /// <summary>The DSH version the plugin gate runs against on that machine; null when unknown.</summary>
-    private static async Task<string?> RuntimeVersionAsync(Machine machine)
-    {
-        try
-        {
-            if (machine.Kind == MachineKind.Local) return await Task.Run(() => DshUpdates.LocalVersion()).ConfigureAwait(false);
-            var (exit, output) = await RunDshAsync(machine, new[] { "--version" }).ConfigureAwait(false);
-            return exit == 0 ? VersionToken(output) : null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string? VersionToken(string output)
-    {
-        foreach (var raw in output.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var value = raw.TrimStart('v', 'V');
-            if (value.Length >= 5 && char.IsDigit(value[0]) && value.Count(character => character == '.') >= 2)
-            {
-                return value;
-            }
-        }
-        return null;
     }
 
     private sealed class LatestChoice
@@ -470,7 +459,13 @@ internal static class Plugins
                 Directory = result.Dir,
                 Error = result.Error,
                 Packages = result.Packages
-                    .Select(item => new PluginEntry { Name = item.Name, Spec = item.Spec, Version = string.IsNullOrEmpty(item.Version) ? null : item.Version })
+                    .Select(item => new PluginEntry
+                    {
+                        Name = item.Name,
+                        Spec = item.Spec,
+                        Version = string.IsNullOrEmpty(item.Version) ? null : item.Version,
+                        Requirements = item.Requirements ?? new(),
+                    })
                     .ToList(),
             };
         }
@@ -500,10 +495,27 @@ internal static class Plugins
               for (let i = 0; i < names.length; i++) {
                 const name = names[i];
                 let version = null;
+                let requirements = null;
                 try {
-                  version = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8')).version || null;
+                  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8'));
+                  version = manifest.version || null;
+                  const engines = manifest.engines;
+                  if (engines && typeof engines.dsh === 'string' && engines.dsh.trim()) {
+                    requirements = [engines.dsh.trim()];
+                  } else if (manifest.peerDependencies && typeof manifest.peerDependencies === 'object') {
+                    const peers = Object.keys(manifest.peerDependencies);
+                    const found = [];
+                    for (let j = 0; j < peers.length; j++) {
+                      const peer = peers[j];
+                      const range = manifest.peerDependencies[peer];
+                      if ((peer === '@deepseek-ai/dsh' || peer.indexOf('@deepseek-ai/dsh-') === 0) && typeof range === 'string' && range.trim()) {
+                        found.push(range.trim());
+                      }
+                    }
+                    requirements = found;
+                  }
                 } catch (e) { }
-                out.packages.push({ name: name, spec: String(deps[name]), version: version });
+                out.packages.push({ name: name, spec: String(deps[name]), version: version, requirements: requirements });
               }
             } catch (e) {
               out.error = String((e && e.message) || e);
@@ -552,86 +564,6 @@ internal static class Plugins
         }
     }
 
-    /// <summary>そのマシンで <c>dsh plugin …</c> を実行する。</summary>
-    private static async Task<(int Exit, string Output)> RunDshAsync(Machine machine, string[] arguments)
-    {
-        if (machine.Kind == MachineKind.Local)
-        {
-            var line = Quote(Local.DshCommand()) + " " + string.Join(" ", arguments.Select(Quote));
-            return await Task.Run(() => RunCaptured("cmd", new[] { "/d", "/c", line }, 300_000)).ConfigureAwait(false);
-        }
-
-        var alias = machine.SshAlias ?? machine.Name;
-        var args = string.Join(" ", arguments.Select(argument => $"'{argument.Replace("'", "'\\''")}'"));
-        if (machine.Platform == "windows")
-        {
-            var script = string.Join("\n", new[]
-            {
-                "$ErrorActionPreference = 'Continue'",
-                "$dsh = Join-Path $env:APPDATA 'npm\\dsh.cmd'",
-                "if (-not (Test-Path $dsh)) { $dsh = 'dsh' }",
-                $"& $dsh {args}",
-                "exit $LASTEXITCODE",
-            });
-            var (exit, stdout, stderr) = await Ssh.RunPowerShellAsync(alias, script, 300).ConfigureAwait(false);
-            return (exit, stdout + stderr);
-        }
-
-        var posix = string.Join("\n", new[]
-        {
-            Ssh.PosixPath,
-            "d=$(command -v dsh) || { echo 'dsh not found on this machine (check the remote PATH)' >&2; exit 127; }",
-            $"\"$d\" {args}",
-            "exit $?",
-        });
-        var (code, outText, errText) = await Ssh.RunAsync(alias, "sh", 300, posix).ConfigureAwait(false);
-        return (code, outText + errText);
-    }
-
-    private static (int Exit, string Output) RunCaptured(string file, string[] arguments, int timeoutMs)
-    {
-        try
-        {
-            var info = new ProcessStartInfo(file)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8,
-                StandardErrorEncoding = System.Text.Encoding.UTF8,
-            };
-            foreach (var argument in arguments)
-            {
-                info.ArgumentList.Add(argument);
-            }
-
-            using var process = Process.Start(info);
-            if (process is null)
-            {
-                return (-1, $"{file} を起動できませんでした");
-            }
-
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(timeoutMs))
-            {
-                try { process.Kill(true); } catch { }
-                return (-2, $"{timeoutMs / 1000} 秒で応答しませんでした");
-            }
-
-            return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
-        }
-        catch (Exception error)
-        {
-            return (-1, error.Message);
-        }
-    }
-
-    /// <summary>cmd.exe の引数用に引用する（空白や記号を含むパス対策）。</summary>
-    private static string Quote(string value) =>
-        value.Length > 0 && value.IndexOfAny(new[] { ' ', '\t', '&', '(', ')', '^' }) < 0 ? value : $"\"{value}\"";
-
     private static string Tail(string text, int lines)
     {
         var trimmed = text.Trim();
@@ -664,5 +596,6 @@ internal static class Plugins
         public string Name { get; set; } = "";
         public string Spec { get; set; } = "";
         public string? Version { get; set; }
+        public List<string>? Requirements { get; set; }
     }
 }
